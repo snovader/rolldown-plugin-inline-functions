@@ -141,6 +141,32 @@ function's body maps to the function's own lines, so that a stack trace or a
 breakpoint in a caller leads to the code that you wrote. What replaces a
 parameter maps to the parameter.
 
+## Build time
+
+The plugin costs nothing for a module that doesn't mention `@inline`: Rolldown
+filters it out by its code, without calling the plugin. A build of 200 such
+modules of 200 lines took 20.4 ms without the plugin and 20.6 ms with it, which
+is within the run's noise.
+
+For a module that it transforms, the plugin parses the code again, checks it,
+and writes a source map, in JavaScript, one module at a time. That took about 5
+times as long as parsing the module alone, at any size:
+
+| Module                             | Parse   | The plugin |
+| ---------------------------------- | ------- | ---------- |
+| 1,000 lines, 10 marked functions   | 0.65 ms | 2.95 ms    |
+| 10,000 lines, 100 marked functions | 6.49 ms | 32.9 ms    |
+
+The time follows a module's size, and hardly its count of marked functions: of
+5,000 lines, a module with 100 took 1.17 times as long as one with 1. So mark
+functions in the few modules that need it. A build of 200 modules of 200 lines
+that each mark two functions took 146 ms with the plugin, and 21.5 ms without
+it, where the functions stay as they are.
+
+These are medians of 32 or 36 rounds on an Apple M2 Pro with Node 26.15.0 and
+rolldown 1.5.0, from `yarn bench` and `yarn bench:build` in the repository,
+which run on [benk](https://github.com/snovader/benk).
+
 ## License
 
 MIT

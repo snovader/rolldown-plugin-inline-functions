@@ -550,6 +550,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@snovader/benk@npm:^0.1.0":
+  version: 0.1.0
+  resolution: "@snovader/benk@npm:0.1.0"
+  bin:
+    benk-d8: ./dist/benk-d8.js
+  checksum: 10c0/929dba9288d962f38dd0e3c132d86e614bcdb85bba4f7f6b3f301c5bf86286bd9bb4bb8758401ba74daf3143edacf29a04991b3ab432ad7a4eb8ce00b5dbb82b
+  languageName: node
+  linkType: hard
+
 "@snovader/node-hooks@npm:^0.4.0":
   version: 0.4.0
   resolution: "@snovader/node-hooks@npm:0.4.0"
@@ -1162,6 +1171,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "rolldown-plugin-inline-functions@workspace:."
   dependencies:
+    "@snovader/benk": "npm:^0.1.0"
     "@snovader/node-hooks": "npm:^0.4.0"
     "@snovader/oxc-config": "npm:^0.6.0"
     "@snovader/pack": "npm:^0.1.0"

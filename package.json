@@ -50,6 +50,8 @@
     }
   },
   "scripts": {
+    "bench": "node --no-strip-types --import @snovader/node-hooks/register benchmarks/transform.ts",
+    "bench:build": "node --no-strip-types --import @snovader/node-hooks/register benchmarks/build.ts",
     "build": "rolldown -c && tsc -p tsconfig.dist.json",
     "format:check": "oxfmt --check",
     "format:write": "oxfmt",
@@ -65,6 +67,7 @@
     "rolldown": "^1.5.0"
   },
   "devDependencies": {
+    "@snovader/benk": "^0.1.0",
     "@snovader/node-hooks": "^0.4.0",
     "@snovader/oxc-config": "^0.6.0",
     "@snovader/pack": "^0.1.0",
