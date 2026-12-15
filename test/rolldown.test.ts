@@ -1,7 +1,7 @@
 import { SourceMap } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'hypotes';
-import { rolldown, type OutputChunk } from 'rolldown';
+import { rolldown, type InputOptions, type OutputChunk } from 'rolldown';
 import {
     inlineFunctions,
     InlineError,
@@ -15,10 +15,16 @@ const USES_ARGUMENTS = fileURLToPath(new URL('fixtures/uses-arguments.ts', impor
 const READER = fileURLToPath(new URL('fixtures/reader.ts', import.meta.url));
 const LATE = fileURLToPath(new URL('fixtures/late.ts', import.meta.url));
 const COUNTED = fileURLToPath(new URL('fixtures/counted.ts', import.meta.url));
+const CHECKED = fileURLToPath(new URL('fixtures/checked.ts', import.meta.url));
+const UNUSED_ARGUMENT = fileURLToPath(new URL('fixtures/unused-argument.ts', import.meta.url));
 
-/** The bundle that rolldown builds from `input` with the plugin */
-async function bundle(input: string, options?: InlineFunctionsOptions): Promise<OutputChunk> {
-    const build = await rolldown({ input, plugins: [inlineFunctions(options)] });
+/** The bundle that rolldown builds from `input` with the plugin, and `others` */
+async function bundle(
+    input: string,
+    options?: InlineFunctionsOptions,
+    others?: InputOptions
+): Promise<OutputChunk> {
+    const build = await rolldown({ ...others, input, plugins: [inlineFunctions(options)] });
     try {
         // The map without the comment that names its file, which Node
         // 24.13.1 fails to resolve from the `data:` URL that a test loads the
@@ -100,6 +106,26 @@ it.each<[string, InlineFunctionsOptions, number]>([
     const counted = (await load(code)) as { twice: () => number; reads: () => number };
     expect(counted.twice()).toBe(4);
     expect(counted.reads()).toBe(reads);
+});
+
+it.each<[string, InlineFunctionsOptions]>([
+    ['by default', {}],
+    ['where checkInitialized is false', { checkInitialized: false }]
+])('keeps an import that only an unused parameter reads %s, in a bundle', async (_, options) => {
+    // Without verbatimModuleSyntax, TypeScript drops an import that's unused
+    const { code } = await bundle(UNUSED_ARGUMENT, options, { tsconfig: false });
+    expect(code).not.toContain('logged(');
+
+    const { run } = (await load(code)) as { run: () => number };
+    expect(run()).toBe(1);
+});
+
+it('checks the receiver where Rolldown drops the call of a private method in the copy', async () => {
+    const { code } = await bundle(CHECKED);
+    const { Checked } = (await load(code)) as { Checked: new () => { read: () => number } };
+
+    expect(new Checked().read()).toBe(42);
+    expect(() => new Proxy(new Checked(), {}).read()).toThrow(TypeError);
 });
 
 /** A reader of the bundle that `options` build, through a proxy of one */

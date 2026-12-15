@@ -185,6 +185,13 @@ export function word(bytes, value) { return put(bytes, value, storeWord, SIZE); 
         );
     });
 
+    it('is captured where the body uses the parameter nowhere, even where checkInitialized is false', () => {
+        const unused = source.replace('return size;', 'return 0;');
+        expect(inline(unused, 'words.js', { checkInitialized: false }).code).toContain(
+            'word(bytes, value) { const size = SIZE; storeWord(bytes, value); return 0; }'
+        );
+    });
+
     it('is read where the body used the parameter where checkInitialized is false', () => {
         expect(inline(source, 'words.js', { checkInitialized: false }).code).toContain(
             'word(bytes, value) { storeWord(bytes, value); return SIZE; }'
@@ -205,23 +212,15 @@ class Reader {
 }`;
 
     it.each([
-        ['return this.#size(position) * width;', 'return this.#size(position) * WORD;'],
-        ['const size = this.#width; return size;', 'const size = this.#width; return size;'],
-        ['if ((this.#size)?.(position)) { return width; }', 'if ((this.#size)?.(position)) {'],
-        ['return !this.#size(position) || width;', 'return !this.#size(position) || WORD;']
-    ] as const)("is the copy's own where %s reads a method first", (body, copied) => {
-        const output = inline(READER.replace('BODY', body), 'reader.js').code;
-        expect(output).toContain(`word(position) { ${copied}`);
-        expect(output).not.toContain('#inlineBrand');
-    });
-
-    it.each([
-        ['a field', 'return this.#count + width;'],
-        ['a public property', 'return this.view[this.#size(position)];'],
-        ['a call of a name', 'return Number(this.#size(position));'],
-        ['a try statement', 'try { return this.#size(position); } catch { return width; }'],
-        ['an optional read', 'return this?.#size(position) ?? width;']
-    ])('reads the brand where the body reads %s first', (_, body) => {
+        ['a private method', 'return this.#size(position) * width;'],
+        [
+            'a private method that Rolldown may drop',
+            '/* @__PURE__ */ this.#size(position); return width;'
+        ],
+        ['an accessor', 'const size = this.#width; return size * width;'],
+        ['an optional private method', 'return this?.#size(position) ?? width;'],
+        ['a field', 'return this.#count + width;']
+    ])('reads the brand even where the body reads %s first', (_, body) => {
         const output = inline(READER.replace('BODY', body), 'reader.js').code;
         expect(output).toContain('word(position) { this.#inlineBrand; ');
         expect(output).toContain(';#inlineBrand() {}');

@@ -460,7 +460,7 @@ const SUFFIX = '!';`,
 it.each([
     ['a method', '#size() { return 1; }', 'this.#size()'],
     ['an accessor', 'get #size() { return 1; }', 'this.#size']
-])('checks the receiver by reading %s, where the copy reads it first', async (_, size, read) => {
+])('checks the receiver before the copy reads %s', async (_, size, read) => {
     const code = await expectSameBehavior(
         `
 const VALUE = 2;
@@ -475,7 +475,7 @@ export function borrowed() { return C.prototype.get.call({}); }
 export function proxied() { return new Proxy(new C(), {}).get(); }`,
         [['own'], ['borrowed'], ['proxied']]
     );
-    expect(code).not.toContain('#inlineBrand');
+    expect(code).toContain('this.#inlineBrand;');
 });
 
 it('runs a copy for any receiver where checkReceiver is false', async () => {

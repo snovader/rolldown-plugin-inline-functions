@@ -126,13 +126,13 @@ them: the author does.
   the output. A reference that wasn't expanded is an error, since a private name
   would no longer parse, and an ordinary one could resolve to a global.
 - An empty statement or class element stays where the function was, so that
-  what's around it parses as it did. A call of a private method reads it from
-  `this` first, which throws for a receiver that isn't an instance, and a copy
-  checks the same. Where the copied body reads a private method or accessor of
-  the class from `this` before anything else, that read is the check. Otherwise
-  the class gets one empty private method there, `#inlineBrand`, which each copy
-  reads first. The option `checkReceiver: false` leaves out both, as the README
-  documents.
+  what's around it parses as it did. A class whose private method has a copy
+  also gets one empty private method there, `#inlineBrand`. Each copy reads it
+  from `this` first, as the call read the method, which throws for a receiver
+  that isn't an instance. A private read in the copied body wouldn't do in its
+  place: Rolldown drops a call annotated as pure, and could take a private
+  method for pure. The option `checkReceiver: false` leaves out both, as the
+  README documents.
 - The plugin doesn't resolve scopes. `roleOf()`, of `syntax.ts`, says what an
   identifier is from where it stands: a name, as a property's, which refers to
   nothing, a read, which is safe to replace, or anything else. A declaration, an
@@ -155,7 +155,9 @@ them: the author does.
   read at the call. A name that the module doesn't declare isn't, which the
   README documents. A statement that only reads the name wouldn't do: Rolldown
   drops it, and the bundle loses the check. The option `checkInitialized: false`
-  leaves the constants out, with the differences that the README lists.
+  leaves the constants out, with the differences that the README lists, but
+  keeps one for a parameter that the body doesn't use, so that TypeScript
+  doesn't drop the import.
 - `inline()` returns the code with a source map that `source-map.ts` builds from
   the pieces of the result, each with the offset that it's from, rather than
   through a magic string, which maps inserted text to where it was inserted. A

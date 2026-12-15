@@ -129,6 +129,20 @@ export function scaled(value) { return scale(value, ${arg}); }`;
         expect(() => inline(source, 'scales.js')).toThrow(error);
     });
 
+    it.each([
+        ['await', 'async function'],
+        ['yield', 'function*']
+    ])('is rejected as %s, an operator in an %s that the body declares', (name, kind) => {
+        const source = `
+const ${name} = 2;
+/* @inline */
+function scale(value, size) { return ${kind} () { return value * size; }; }
+function scaled(value) { return scale(value, ${name}); }
+module.exports.scaled = scaled;`;
+
+        expect(() => inline(source, 'scales.cjs')).toThrow(`An @inline argument cannot be ${name}`);
+    });
+
     it('may share its name with a property of the body', () => {
         const source = `
 const buffer = 4;

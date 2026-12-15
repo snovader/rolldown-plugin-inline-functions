@@ -11,14 +11,6 @@ export interface Inlined {
     params: string[];
 }
 
-/** How the copies of a private method check their receiver, as a call did */
-export interface Receiver {
-    /** The empty private method that a copy reads from `this` to check it */
-    brand: string;
-    /** The private names whose read from `this` checks it as well */
-    checks: Set<string>;
-}
-
 /** What the copies of a function depend on, beyond its body */
 export interface Context {
     bindings: Bindings;
@@ -27,23 +19,19 @@ export interface Context {
      * constant at the call, as the call read it
      */
     checkInitialized: boolean;
-    /** For a private method, how its copies check their receiver */
-    receiver?: Receiver;
+    /**
+     * For a private method, the empty private method that a copy reads from
+     * `this` first, to check the receiver as the call did
+     */
+    brand?: string;
 }
 
-/** The copy of a body for one caller */
-export interface Copy {
-    pieces: Piece[];
-    /** Whether the copy reads the receiver's brand */
-    branded: boolean;
-}
-
-/** The body's copy for the forwarding `call` in `fn` */
+/** The pieces of the body's copy for the forwarding `call` in `fn` */
 export type Expand = (
     fn: ESTree.Function,
     call: ESTree.CallExpression,
     className?: string
-) => Copy;
+) => Piece[];
 
 /** A use of one of the function's parameters in its body */
 interface Use {
@@ -65,7 +53,7 @@ interface Use {
 export function template(
     code: string,
     { name, body, params }: Inlined,
-    { bindings, checkInitialized, receiver }: Context
+    { bindings, checkInitialized, brand }: Context
 ): Expand {
     const identifiers = new Set<string>();
     const uses: Use[] = [];
@@ -85,8 +73,15 @@ export function template(
             uses.push({ node, index, role, method });
         }
     });
-    const checked = receiver?.checks.has(leadingPrivateRead(body) ?? '');
-    const captured = checkInitialized ? bindings.eager : new Set<string>();
+
+    // Replacing no use would drop the caller's only reference to the name,
+    // and TypeScript drops an import that nothing refers to, with the side
+    // effects of the module that it imports.
+    const used = new Set(uses.map(use => use.index));
+    const captures = (arg: ESTree.Argument, index: number): boolean =>
+        arg.type === 'Identifier' &&
+        bindings.eager.has(arg.name) &&
+        (checkInitialized || !used.has(index));
 
     return (fn, call, className) => {
         if (className && identifiers.has(className)) {
@@ -97,16 +92,16 @@ export function template(
         }
 
         const args = call.arguments;
+        const captured = args.map(
+            (arg, index) => index >= fn.params.length && captures(arg, index)
+        );
         const names = argumentNames(fn, params, args, identifiers, {
             reassignable: bindings.reassignable,
             captured
         });
-        const constants = argumentConstants(fn, call, params, captured);
-        // The body's first read of a private method checks the receiver,
-        // unless an argument's read comes first.
-        const branded = receiver != null && (constants.length > 0 || !checked);
-        const statements = branded
-            ? [brandRead(call, receiver.brand), ...constants]
+        const constants = argumentConstants(call, params, captured);
+        const statements = brand
+            ? [brandRead(call, brand), ...constants]
             : constants;
 
         const pieces: Piece[] = [];
@@ -148,7 +143,7 @@ export function template(
             position = end;
         }
         pieces.push(verbatim(code, position, body.end));
-        return { pieces, branded };
+        return pieces;
     };
 }
 
@@ -166,19 +161,18 @@ function brandRead(call: ESTree.CallExpression, brand: string): Piece {
  * the parameter, in order, as a call reads its arguments before it enters the
  * function. The body then reads the constant. A statement that only read the
  * name wouldn't do: Rolldown drops one, as it takes the read for having no
- * effect. The caller `fn`'s own parameters are its arguments already.
+ * effect. A caller's own parameters are never captured.
  */
 function argumentConstants(
-    fn: ESTree.Function,
     call: ESTree.CallExpression,
     params: string[],
-    captured: Set<string>
+    captured: boolean[]
 ): Piece[] {
     const constants: Piece[] = [];
     const args = call.arguments;
-    for (let index = fn.params.length; index < args.length; index++) {
+    for (let index = 0; index < args.length; index++) {
         const arg = args[index];
-        if (arg.type === 'Identifier' && captured.has(arg.name)) {
+        if (captured[index] && arg.type === 'Identifier') {
             constants.push({
                 text: ` const ${params[index]} = ${arg.name};`,
                 origin: arg.start,
@@ -187,71 +181,6 @@ function argumentConstants(
         }
     }
     return constants;
-}
-
-/**
- * The private name that a body reads from `this` before it does anything
- * else, as `#size` in `return this.#size() * 2`. Each step follows what the
- * expression evaluates first. It doesn't enter a `try`, whose `catch` would
- * catch the read's error, nor an expression that it doesn't list.
- */
-function leadingPrivateRead(body: ESTree.FunctionBody): string | undefined {
-    let node: Node | null | undefined = body.body.find(
-        statement =>
-            statement.type !== 'ExpressionStatement' ||
-            statement.directive == null
-    );
-    while (node != null) {
-        switch (node.type) {
-            case 'ExpressionStatement':
-            case 'ChainExpression':
-            case 'ParenthesizedExpression':
-            case 'TSAsExpression':
-            case 'TSInstantiationExpression':
-            case 'TSNonNullExpression':
-            case 'TSSatisfiesExpression':
-            case 'TSTypeAssertion':
-                node = node.expression;
-                break;
-            case 'ReturnStatement':
-            case 'ThrowStatement':
-            case 'UnaryExpression':
-                node = node.argument;
-                break;
-            case 'IfStatement':
-            case 'ConditionalExpression':
-                node = node.test;
-                break;
-            case 'VariableDeclaration':
-                node = node.declarations[0].init;
-                break;
-            case 'CallExpression':
-            case 'NewExpression':
-                node = node.callee;
-                break;
-            case 'BinaryExpression':
-            case 'LogicalExpression':
-                node = node.left;
-                break;
-            case 'SequenceExpression':
-                node = node.expressions[0];
-                break;
-            case 'MemberExpression':
-                // `this?.#size` skips the read for a nullish receiver
-                if (
-                    !node.optional &&
-                    node.object.type === 'ThisExpression' &&
-                    node.property.type === 'PrivateIdentifier'
-                ) {
-                    return '#' + node.property.name;
-                }
-                node = node.object;
-                break;
-            default:
-                return undefined;
-        }
-    }
-    return undefined;
 }
 
 /**
@@ -304,6 +233,14 @@ function methodAccess(member: ESTree.MemberExpression, name: string): string {
 }
 
 /**
+ * The names that a script can bind, but that mean something else where a copy
+ * could read them: `eval` could turn an indirect call into a direct one, and
+ * `arguments` would be the caller's. In an async function, `await` is an
+ * operator, and in a generator, `yield` is.
+ */
+const UNSUBSTITUTABLE = new Set(['arguments', 'await', 'eval', 'yield']);
+
+/**
  * What each argument puts in the copied body: its name, the name of the
  * method that it passes, or the parameter's, where `argumentConstants()` reads
  * the argument into a constant of that name. A passed identifier must resolve
@@ -318,7 +255,7 @@ function argumentNames(
     {
         reassignable,
         captured
-    }: { reassignable: Set<string>; captured: Set<string> }
+    }: { reassignable: Set<string>; captured: boolean[] }
 ): string[] {
     if (args.length !== params.length || fn.params.length > params.length) {
         throw new InlineError(
@@ -362,7 +299,7 @@ function argumentNames(
                 `Conflicting @inline name ${arg.name}`,
                 arg.start
             );
-        } else if (arg.name === 'arguments' || arg.name === 'eval') {
+        } else if (UNSUBSTITUTABLE.has(arg.name)) {
             throw new InlineError(
                 `An @inline argument cannot be ${arg.name}`,
                 arg.start
@@ -373,6 +310,6 @@ function argumentNames(
                 arg.start
             );
         }
-        return captured.has(arg.name) ? params[index] : arg.name;
+        return captured[index] ? params[index] : arg.name;
     });
 }

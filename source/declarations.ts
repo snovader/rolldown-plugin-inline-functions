@@ -34,13 +34,6 @@ export interface Scope {
      * of: the declarations, and others whose bodies run the same.
      */
     callers: Caller[];
-    /**
-     * For a class, the private names of its instance methods and accessors.
-     * Reading one from `this` checks that it's an instance, as a call of a
-     * private method does, and throws the same `TypeError`. A field's read
-     * throws one of another message.
-     */
-    receiverChecks?: Set<string>;
 }
 
 /** Keep private names local to their class, and module functions to their module. */
@@ -109,18 +102,10 @@ function classScope(
                     : undefined
         }));
 
-    const receiverChecks = new Set<string>();
-    for (const member of instance) {
-        if (member.key.type === 'PrivateIdentifier') {
-            receiverChecks.add('#' + member.key.name);
-        }
-    }
-
     return {
         root: body,
         declarations,
-        callers: instance.map(member => ({ fn: member.value })),
-        receiverChecks
+        callers: instance.map(member => ({ fn: member.value }))
     };
 }
 
@@ -133,7 +118,7 @@ export interface Bindings {
     reassignable: Set<string>;
     /**
      * The names that might be uninitialized when a caller runs. A copy reads
-     * one at the call too, as the call did, so that it throws there if it is.
+     * one at the call, as the call did, rather than where the body uses it.
      */
     eager: Set<string>;
 }

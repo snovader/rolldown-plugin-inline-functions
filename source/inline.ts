@@ -101,21 +101,19 @@ export function inline(
             references.set(scope, found);
         }
 
-        const { calls, readsBrand } = expand(module, scope, declaration, found);
+        const brand = module.checkReceiver ? found.brand : undefined;
+        const calls = expand(module, scope, declaration, brand);
         checkReferences(declaration, found, calls);
 
         // The copies of a class's methods share one brand, which the first
-        // method that has a copy that reads it leaves in its place
-        const declaresBrand = readsBrand && !branded.has(scope);
+        // method that has a copy leaves in its place
+        const declaresBrand =
+            brand != null && calls.size > 0 && !branded.has(scope);
         if (declaresBrand) {
             branded.add(scope);
         }
         module.edits.push(
-            removal(
-                marker,
-                declaration,
-                declaresBrand ? found.brand : undefined
-            )
+            removal(marker, declaration, declaresBrand ? brand : undefined)
         );
     }
     return assemble(code, id, module.edits);
@@ -140,21 +138,17 @@ function removal(
     };
 }
 
-/** What the expansion of one function did */
-interface Expansion {
-    /** The callees of the calls that it expanded */
-    calls: Set<Node>;
-    /** Whether a copy reads the class's brand */
-    readsBrand: boolean;
-}
-
-/** Replace the body of each caller of `declaration` with a copy of its body. */
+/**
+ * Replace the body of each caller of `declaration` with a copy of its body,
+ * which reads `brand` first if it's given. Returns the callees of the calls
+ * that it expanded.
+ */
 function expand(
     module: Module,
     scope: Scope,
     declaration: Declaration,
-    { brand }: References
-): Expansion {
+    brand: string | undefined
+): Set<Node> {
     const { fn } = declaration;
     const name = declaration.name!;
     if (fn.async || fn.generator || fn.body == null) {
@@ -179,15 +173,11 @@ function expand(
     const context: Context = {
         bindings: module.bindings,
         checkInitialized: module.checkInitialized,
-        receiver:
-            module.checkReceiver && brand != null
-                ? { brand, checks: scope.receiverChecks! }
-                : undefined
+        brand
     };
     const expandInto = template(module.code, inlined, context);
 
     const calls = new Set<Node>();
-    let readsBrand = false;
     for (const { fn: caller, className } of scope.callers) {
         const body = caller.body;
         if (caller === fn || body == null || body.body.length !== 1) {
@@ -220,13 +210,15 @@ function expand(
             );
         }
 
-        const { pieces, branded } = expandInto(caller, call, className);
-        readsBrand ||= branded;
         calls.add(callee.node);
-        module.edits.push({ start: body.start, end: body.end, pieces });
+        module.edits.push({
+            start: body.start,
+            end: body.end,
+            pieces: expandInto(caller, call, className)
+        });
     }
 
-    return { calls, readsBrand };
+    return calls;
 }
 
 /** The name that a call's callee refers to a function or private method by */
