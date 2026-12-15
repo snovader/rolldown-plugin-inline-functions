@@ -126,10 +126,12 @@ them: the author does.
   the output. A reference that wasn't expanded is an error, since a private name
   would no longer parse, and an ordinary one could resolve to a global.
 - An empty statement or class element stays where the function was, so that
-  what's around it parses as it did. A class whose private method has a copy
-  also gets one empty private method there, `#inlineBrand`. Each copy reads it
-  from `this` first, as the call read the method, which throws for a receiver
-  that isn't an instance. A private read in the copied body wouldn't do in its
+  what's around it parses as it did. A class with a marked private method also
+  gets one empty private method there, `#inlineBrand`. Each copy reads it from
+  `this` first, as the call read the method, which throws for a receiver that
+  isn't an instance. It also keeps a private member on each instance, which a
+  class needs to throw when a base constructor returns an object that it has
+  already constructed. A private read in the copied body wouldn't do in its
   place: Rolldown drops a call annotated as pure, and could take a private
   method for pure. The option `checkReceiver: false` leaves out both, as the
   README documents.

@@ -499,6 +499,45 @@ export function run() { return new Proxy(new C(), {}).x; }`;
     });
 });
 
+it.each([
+    ['that has a copy', 'read() { return this.#read(); }'],
+    ['that has no copy', '']
+])('keeps the private member of an instance, for a method %s', async (_, read) => {
+    const code = await expectSameBehavior(
+        `
+class Base { constructor(target) { return target; } }
+class C extends Base {
+    /* @inline */ #read() { return 42; }
+    ${read}
+}
+const target = {};
+export function construct() { new C(target); }`,
+        [['construct'], ['construct']]
+    );
+    expect(code).toContain('#inlineBrand() {}');
+});
+
+it('constructs one object twice where checkReceiver is false', async () => {
+    const source = `
+class Base { constructor(target) { return target; } }
+class C extends Base {
+    /* @inline */ #read() { return 42; }
+    read() { return this.#read(); }
+}
+const target = {};
+export function construct() { new C(target); }`;
+
+    expect(await run(source, [['construct'], ['construct']])).toStrictEqual({
+        outcomes: [{ value: undefined }, { error: 'TypeError' }],
+        log: undefined
+    });
+    const { code } = inline(source, 'module.js', { checkReceiver: false });
+    expect(await run(code, [['construct'], ['construct']])).toStrictEqual({
+        outcomes: [{ value: undefined }, { value: undefined }],
+        log: undefined
+    });
+});
+
 /**
  * Writes `files` to a fresh directory, and returns what `run()` of `entry`
  * returns. With `transform`, the plugin transforms each file that mentions

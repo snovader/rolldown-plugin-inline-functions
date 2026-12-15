@@ -143,6 +143,26 @@ module.exports.scaled = scaled;`;
         expect(() => inline(source, 'scales.cjs')).toThrow(`An @inline argument cannot be ${name}`);
     });
 
+    it.each([
+        ['implements'],
+        ['interface'],
+        ['let'],
+        ['package'],
+        ['private'],
+        ['protected'],
+        ['public'],
+        ['static']
+    ])('is rejected as %s, a reserved word in strict code that the body holds', name => {
+        const source = `
+const ${name} = Math.max(2, 1);
+/* @inline */
+function scale(size) { return function () { 'use strict'; return size + 3; }; }
+function scaled() { return scale(${name}); }
+module.exports.scaled = scaled;`;
+
+        expect(() => inline(source, 'scales.cjs')).toThrow(`An @inline argument cannot be ${name}`);
+    });
+
     it('may share its name with a property of the body', () => {
         const source = `
 const buffer = 4;

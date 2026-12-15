@@ -115,20 +115,23 @@ of the parameter gives `'undefined'` instead.
 The marked function and its comment disappear. For a private method, the class
 gets one empty private method shared by the copies. Each copy reads that method
 before its arguments so a call with the wrong receiver still throws `TypeError`,
-even through a proxy. The option `checkReceiver: false` leaves the check out.
+even through a proxy. The method also keeps a private member on each instance. A
+base class's constructor can return an object that the class has already
+constructed, and the class still throws `TypeError` for it. The option
+`checkReceiver: false` leaves out the method and the check.
 
 ## What it rejects
 
 The build fails with the module and the position of the unsafe use.
 
-| What                 | Rejected when                                                                                                                                                                                                                                            |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The marked function  | It's exported, an arrow function, static, async or a generator. A parameter has a default, a pattern or `...`. It forwards to another marked function.                                                                                                   |
-| Its body             | It uses `arguments`, `new.target` or `with`, calls itself, or uses `this` in a module function. A nested function's own `this` and `arguments` are fine. A tagged template would get a different template object in each copy.                           |
-| A replaced parameter | The body assigns to it, even through a TypeScript assertion, declares it again, or uses it as `{ size }` or a JSX tag. A method name is used for anything but the method of a call.                                                                      |
-| An argument          | It isn't an identifier or a string literal. Its name is declared with `let` or `var` in the module, names a parameter or occurs in the body. It's `arguments`, `await`, `eval` or `yield`. A caller's own parameters are reordered, renamed or left out. |
-| A caller             | It drops a return value. A class's name could capture a name in the copied function. A method calls a module function in a script or CommonJS file, where the function might run in sloppy mode.                                                         |
-| Any other reference  | The function is passed as a value, exported, used as a JSX tag, or called outside a whole forwarding body. Its name is declared again. A private method is called from a static method or on a receiver other than `this`.                               |
+| What                 | Rejected when                                                                                                                                                                                                                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The marked function  | It's exported, an arrow function, static, async or a generator. A parameter has a default, a pattern or `...`. It forwards to another marked function.                                                                                                                                                           |
+| Its body             | It uses `arguments`, `new.target` or `with`, calls itself, or uses `this` in a module function. A nested function's own `this` and `arguments` are fine. A tagged template would get a different template object in each copy.                                                                                   |
+| A replaced parameter | The body assigns to it, even through a TypeScript assertion, declares it again, or uses it as `{ size }` or a JSX tag. A method name is used for anything but the method of a call.                                                                                                                              |
+| An argument          | It isn't an identifier or a string literal. Its name is declared with `let` or `var` in the module, names a parameter or occurs in the body. It's `arguments`, `await`, `eval` or `yield`, or a word that strict code reserves, such as `package`. A caller's own parameters are reordered, renamed or left out. |
+| A caller             | It drops a return value. A class's name could capture a name in the copied function. A method calls a module function in a script or CommonJS file, where the function might run in sloppy mode.                                                                                                                 |
+| Any other reference  | The function is passed as a value, exported, used as a JSX tag, or called outside a whole forwarding body. Its name is declared again. A private method is called from a static method or on a receiver other than `this`.                                                                                       |
 
 The plugin also rejects uses of `eval` in the scope of a marked declaration.
 Evaluated code could still refer to the removed name. Passing `eval` as an
@@ -193,7 +196,10 @@ the side effects of the module that it imports.
 With `checkReceiver: false`, a copy runs for any `this`, as code written in a
 public method would. A proxy of an instance then reaches the body, and fails
 only where the body reads a private name, if it does. In exchange, no copy reads
-the empty method, and the class doesn't get one.
+the empty method, and the class doesn't get one. If the marked methods were the
+class's only private members, an instance then has none. A base class's
+constructor can then return an object that the class has already constructed,
+and the class constructs it again, where it threw `TypeError`.
 
 ## Source maps
 

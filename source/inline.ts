@@ -106,9 +106,10 @@ export function inline(
         checkReferences(declaration, found, calls);
 
         // The copies of a class's methods share one brand, which the first
-        // method that has a copy leaves in its place
-        const declaresBrand =
-            brand != null && calls.size > 0 && !branded.has(scope);
+        // marked method leaves in its place. A method without a copy leaves it
+        // too, so that an instance still has a private member, and the class
+        // can't construct one object twice, as a base constructor allows.
+        const declaresBrand = brand != null && !branded.has(scope);
         if (declaresBrand) {
             branded.add(scope);
         }

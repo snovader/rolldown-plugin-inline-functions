@@ -236,9 +236,23 @@ function methodAccess(member: ESTree.MemberExpression, name: string): string {
  * The names that a script can bind, but that mean something else where a copy
  * could read them: `eval` could turn an indirect call into a direct one, and
  * `arguments` would be the caller's. In an async function, `await` is an
- * operator, and in a generator, `yield` is.
+ * operator, and in a generator, `yield` is. The others are reserved in strict
+ * code, which a body can hold in a class or a function with a directive.
  */
-const UNSUBSTITUTABLE = new Set(['arguments', 'await', 'eval', 'yield']);
+const UNSUBSTITUTABLE = new Set([
+    'arguments',
+    'await',
+    'eval',
+    'implements',
+    'interface',
+    'let',
+    'package',
+    'private',
+    'protected',
+    'public',
+    'static',
+    'yield'
+]);
 
 /**
  * What each argument puts in the copied body: its name, the name of the
