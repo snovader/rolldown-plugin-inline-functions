@@ -126,10 +126,13 @@ them: the author does.
   the output. A reference that wasn't expanded is an error, since a private name
   would no longer parse, and an ordinary one could resolve to a global.
 - An empty statement or class element stays where the function was, so that
-  what's around it parses as it did. A class whose private method has a copy
-  also gets one empty private method there, `#inlineBrand`. Each copy reads it
-  from `this` first, as the call read the method, which throws for a receiver
-  that isn't an instance.
+  what's around it parses as it did. A call of a private method reads it from
+  `this` first, which throws for a receiver that isn't an instance, and a copy
+  checks the same. Where the copied body reads a private method or accessor of
+  the class from `this` before anything else, that read is the check. Otherwise
+  the class gets one empty private method there, `#inlineBrand`, which each copy
+  reads first. The option `checkReceiver: false` leaves out both, as the README
+  documents.
 - The plugin doesn't resolve scopes. `roleOf()`, of `syntax.ts`, says what an
   identifier is from where it stands: a name, as a property's, which refers to
   nothing, a read, which is safe to replace, or anything else. A declaration, an
@@ -144,13 +147,15 @@ them: the author does.
   and runs with the caller's `arguments`, and for a function, its `this`. Each
   difference from a call is either rejected or documented in the README: when
   adding to what's accepted, find what the copy does differently first.
-- A name that might be uninitialized when a caller runs is the exception: the
-  copy reads it into a constant first, as the call read it. `moduleBindings()`,
-  of `declarations.ts`, lists the declarations that are known to be ready, a
-  function and a leading literal constant, and takes every other for
-  uninitialized, so that a kind of declaration that the plugin hasn't met is
-  read at the call. A name that the module doesn't declare isn't, which the
-  README documents.
+- A name that might be uninitialized when a caller runs is also read at the
+  call, as a statement of its own before the body, as the call read it. The body
+  still reads the name where it used the parameter, rather than a local
+  constant, since Rolldown drops a statement that only reads a name, but doesn't
+  fold a constant into its uses. `moduleBindings()`, of `declarations.ts`, lists
+  the declarations that are known to be ready, a function and a leading literal
+  constant, and takes every other, an import too, for uninitialized, so that a
+  kind of declaration that the plugin hasn't met is read at the call. A name
+  that the module doesn't declare isn't, which the README documents.
 - `inline()` returns the code with a source map that `source-map.ts` builds from
   the pieces of the result, each with the offset that it's from, rather than
   through a magic string, which maps inserted text to where it was inserted. A

@@ -21,6 +21,13 @@ export interface InlineFunctionsOptions {
      * matches. Defaults to what's in `node_modules`.
      */
     exclude?: Pattern | Pattern[];
+    /**
+     * Whether a copy of a private method checks, as the call did, that `this`
+     * is an instance of the class, and throws a `TypeError` if it isn't.
+     * Defaults to true. Without the check, a copy runs for any receiver, such
+     * as a proxy of an instance, as a public method's code would.
+     */
+    checkReceiver?: boolean;
 }
 
 const INCLUDE = /\.[cm]?[jt]sx?$/;
@@ -46,7 +53,9 @@ export function inlineFunctions(options: InlineFunctionsOptions = {}): Plugin {
             },
             handler(code, id) {
                 try {
-                    return inline(code, id);
+                    return inline(code, id, {
+                        checkReceiver: options.checkReceiver
+                    });
                 } catch (error) {
                     // The error itself, which Rolldown adds the module and the
                     // position's line to, and keeps among the build's errors

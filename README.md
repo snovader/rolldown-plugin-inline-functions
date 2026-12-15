@@ -98,22 +98,31 @@ The caller's body is one call to the marked function.
 - The caller returns the call. It may call the marked function as a statement if
   the function returns no value.
 
-Pass names whose values don't change. A copy can read a name wherever the
-function used its parameter. If a name that the module declares might still be
-uninitialized when the caller runs, the copy reads it into a local constant
-first. That keeps the original timing of the read, even if only a closure uses
-the value. Functions are always ready, and so are constants that the module sets
-to literals before any of its other code.
+Pass names whose values don't change. A copy reads a name wherever the function
+used its parameter. The plugin rejects a name that the module declares with
+`let` or `var`, but it can't see how another module declares what it exports.
+
+A name might still be uninitialized when the caller runs: an import, in an
+import cycle, or a name that the module declares after code that runs. The copy
+reads such a name first too, as a statement of its own, so that it throws where
+the call did, even if only a closure uses the value. Functions are always ready,
+and so are constants that the module sets to literals before any of its other
+code. Rolldown leaves the statement out of the bundle, as it does any statement
+that only reads a name.
 
 A name that the module doesn't declare, such as a global, is read only where the
 function used its parameter. If no such global exists, the call throws
 `ReferenceError`. The copy throws it only when it reaches the use, and `typeof`
 of the parameter gives `'undefined'` instead.
 
-The marked function and its comment disappear. For a private method, the class
-gets one empty private method shared by the copies. Each copy reads that method
-before its arguments so a call with the wrong receiver still throws `TypeError`,
-even through a proxy.
+The marked function and its comment disappear.
+
+A call of a private method throws `TypeError` if `this` isn't an instance of the
+class, as for a proxy of one. A copy checks the same, before its arguments. If
+the copy's body reads one of the class's private methods or accessors from
+`this` before anything else, that read is the check. Otherwise the class gets
+one empty private method, which each copy reads first. The option
+`checkReceiver: false` leaves the check out.
 
 ## What it rejects
 
@@ -160,15 +169,22 @@ inlineFunctions({
 });
 ```
 
-| Option    | Default                                   | Meaning                                              |
-| --------- | ----------------------------------------- | ---------------------------------------------------- |
-| `include` | `.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, ... | The modules that the plugin reads                    |
-| `exclude` | What's in `node_modules`                  | The modules that it leaves alone, among the included |
+| Option          | Default                                   | Meaning                                                              |
+| --------------- | ----------------------------------------- | -------------------------------------------------------------------- |
+| `include`       | `.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, ... | The modules that the plugin reads                                    |
+| `exclude`       | What's in `node_modules`                  | The modules that it leaves alone, among the included                 |
+| `checkReceiver` | `true`                                    | Whether a copy of a private method checks that `this` is an instance |
 
-Each takes a glob pattern, a regular expression, or an array of them, as
-Rolldown's [hook filters](https://rolldown.rs/apis/plugin-api/hook-filters) do.
-A regular expression is tested against a module's id with forward slashes. The
-plugin parses only the modules that contain `@inline`.
+`include` and `exclude` each take a glob pattern, a regular expression, or an
+array of them, as Rolldown's
+[hook filters](https://rolldown.rs/apis/plugin-api/hook-filters) do. A regular
+expression is tested against a module's id with forward slashes. The plugin
+parses only the modules that contain `@inline`.
+
+With `checkReceiver: false`, a copy runs for any `this`, as code written in a
+public method would. A proxy of an instance then reaches the body, and fails
+only where the body reads a private name, if it does. In exchange, no copy reads
+the empty method, and the class doesn't get one.
 
 ## Source maps
 

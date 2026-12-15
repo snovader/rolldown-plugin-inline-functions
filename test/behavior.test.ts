@@ -1,6 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'hypotes';
 import { fc, it as property } from 'hypotes/fast-check';
-import { expectSameBehavior, type Call } from '#test/modules';
+import { inline } from '#source/inline';
+import { expectSameBehavior, run, type Call } from '#test/modules';
 
 it('computes the same with constants, functions and constructors in place', async () => {
     const source = `
@@ -424,7 +429,7 @@ ${declaration}
 export function run() { return typeof result(); }`,
             [['run']]
         );
-        expect(code).toContain('const n = LATE;');
+        expect(code).toContain('{ LATE; return () => LATE; }');
     });
 
     it("leaves a caller's own parameter of the same name as it is", async () => {
@@ -438,7 +443,7 @@ const LATE = 123, OTHER = [];
 export function run() { return result(); }`,
             [['run']]
         );
-        expect(code).toContain('fn(LATE) { const n = OTHER;');
+        expect(code).toContain('fn(LATE) { OTHER; return () => [LATE, OTHER]; }');
     });
 });
 
@@ -450,4 +455,91 @@ export function run() { return kind(SUFFIX); }
 const SUFFIX = '!';`,
         [['run']]
     );
+});
+
+it.each([
+    ['a method', '#size() { return 1; }', 'this.#size()'],
+    ['an accessor', 'get #size() { return 1; }', 'this.#size']
+])('checks the receiver by reading %s, where the copy reads it first', async (_, size, read) => {
+    const code = await expectSameBehavior(
+        `
+const VALUE = 2;
+export const log = [];
+class C {
+    ${size}
+    /* @inline */ #get(value) { return ${read} + log.push(value); }
+    get() { return this.#get(VALUE); }
+}
+export function own() { return new C().get(); }
+export function borrowed() { return C.prototype.get.call({}); }
+export function proxied() { return new Proxy(new C(), {}).get(); }`,
+        [['own'], ['borrowed'], ['proxied']]
+    );
+    expect(code).not.toContain('#inlineBrand');
+});
+
+it('runs a copy for any receiver where checkReceiver is false', async () => {
+    const source = `
+class C {
+    value = 2;
+    /* @inline */ #read(scale) { return this.value * scale; }
+    get x() { return this.#read(SCALE); }
+}
+const SCALE = 3;
+export function run() { return new Proxy(new C(), {}).x; }`;
+
+    expect(await run(source, [['run']])).toStrictEqual({
+        outcomes: [{ error: 'TypeError' }],
+        log: undefined
+    });
+    const { code } = inline(source, 'module.js', { checkReceiver: false });
+    expect(await run(code, [['run']])).toStrictEqual({
+        outcomes: [{ value: 6 }],
+        log: undefined
+    });
+});
+
+/**
+ * Writes `files` to a fresh directory, and returns what `run()` of `entry`
+ * returns. With `transform`, the plugin transforms each file that mentions
+ * `@inline` first.
+ */
+async function runFiles(
+    files: Record<string, string>,
+    entry: string,
+    transform: boolean
+): Promise<unknown> {
+    const directory = mkdtempSync(join(tmpdir(), 'inline-functions-'));
+    try {
+        for (const [name, source] of Object.entries(files)) {
+            const code =
+                transform && source.includes('@inline') ? inline(source, name).code : source;
+            writeFileSync(join(directory, name), code);
+        }
+        const module = (await import(pathToFileURL(join(directory, entry)).href)) as {
+            run: () => unknown;
+        };
+        return module.run();
+    } finally {
+        rmSync(directory, { recursive: true });
+    }
+}
+
+it('reads an import at the call while a cycle leaves it uninitialized', async () => {
+    const files = {
+        'scales.js': `
+import { FACTOR } from './factors.js';
+/* @inline */ function scaler(factor) { return value => value * factor; }
+export function scale() { return scaler(FACTOR); }`,
+        'factors.js': `
+import { scale } from './scales.js';
+let early;
+try { early = scale(); } catch (error) { early = () => error.name; }
+export const FACTOR = 3;
+export function run() { return [early(2), scale()(2)]; }`
+    };
+
+    const expected = ['ReferenceError', 6];
+    expect(await runFiles(files, 'factors.js', false)).toStrictEqual(expected);
+    expect(await runFiles(files, 'factors.js', true)).toStrictEqual(expected);
 });

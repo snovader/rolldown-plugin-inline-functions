@@ -1,4 +1,4 @@
-import { expect, it } from 'hypotes';
+import { describe, expect, it } from 'hypotes';
 import { inline } from '#source/inline';
 
 const WRITER = `
@@ -150,7 +150,7 @@ export function scaled(value) { return scale(value, SIZE); }`;
     );
 });
 
-it('preserves a directive before capturing an argument', () => {
+it('preserves a directive before reading an argument at the call', () => {
     const source = `
 /* @inline */ function read(value) {
     "use strict"
@@ -159,7 +159,9 @@ it('preserves a directive before capturing an argument', () => {
 function wrapper() { return read(LATE); }
 init();
 const LATE = 123;`;
-    expect(inline(source, 'late.cjs').code).toContain('"use strict"; const value = LATE;');
+    expect(inline(source, 'late.cjs').code).toContain(
+        '"use strict"; LATE;\n    return () => LATE;'
+    );
 });
 
 it.each(['enum LATE { A }', 'namespace LATE { export const a = 1; }'])(
@@ -169,6 +171,67 @@ it.each(['enum LATE { A }', 'namespace LATE { export const a = 1; }'])(
 /* @inline */ function read(value: unknown) { return () => value; }
 function wrapper() { return read(LATE); }
 ${declaration}`;
-        expect(inline(source, 'late.ts').code).toContain('{ const value = LATE; return');
+        expect(inline(source, 'late.ts').code).toContain('{ LATE; return () => LATE; }');
     }
 );
+
+it('reads an imported argument at the call, and by its own name in the body', () => {
+    const source = `import { SIZE, storeWord } from './words.js';
+/* @inline */
+function put(bytes, value, store, size) { store(bytes, value); return size; }
+export function word(bytes, value) { return put(bytes, value, storeWord, SIZE); }`;
+
+    expect(inline(source, 'words.js').code).toContain(
+        'word(bytes, value) { storeWord; SIZE; storeWord(bytes, value); return SIZE; }'
+    );
+});
+
+describe("a private method's receiver check", () => {
+    const READER = `
+class Reader {
+    view;
+    #count = 0;
+    #size(position) { return position; }
+    get #width() { return 2; }
+    /* @inline */
+    #read(position, width) { BODY }
+    word(position) { return this.#read(position, WORD); }
+}`;
+
+    it.each([
+        ['return this.#size(position) * width;', 'return this.#size(position) * WORD;'],
+        ['const size = this.#width; return size;', 'const size = this.#width; return size;'],
+        ['if ((this.#size)?.(position)) { return width; }', 'if ((this.#size)?.(position)) {'],
+        ['return !this.#size(position) || width;', 'return !this.#size(position) || WORD;']
+    ] as const)("is the copy's own where %s reads a method first", (body, copied) => {
+        const output = inline(READER.replace('BODY', body), 'reader.js').code;
+        expect(output).toContain(`word(position) { ${copied}`);
+        expect(output).not.toContain('#inlineBrand');
+    });
+
+    it.each([
+        ['a field', 'return this.#count + width;'],
+        ['a public property', 'return this.view[this.#size(position)];'],
+        ['a call of a name', 'return Number(this.#size(position));'],
+        ['a try statement', 'try { return this.#size(position); } catch { return width; }']
+    ])('reads the brand where the body reads %s first', (_, body) => {
+        const output = inline(READER.replace('BODY', body), 'reader.js').code;
+        expect(output).toContain('word(position) { this.#inlineBrand; ');
+        expect(output).toContain(';#inlineBrand() {}');
+    });
+
+    it('reads the brand before an argument that the call read first', () => {
+        const source = `${READER.replace('BODY', 'return this.#size(position) * width;')}
+const WORD = Math.max(2);`;
+        expect(inline(source, 'reader.js').code).toContain(
+            'word(position) { this.#inlineBrand; WORD; return this.#size(position) * WORD; }'
+        );
+    });
+
+    it('is left out, with the brand, where checkReceiver is false', () => {
+        const source = READER.replace('BODY', 'return this.view.getInt16(position) * width;');
+        const output = inline(source, 'reader.js', { checkReceiver: false }).code;
+        expect(output).toContain('word(position) { return this.view.getInt16(position) * WORD; }');
+        expect(output).not.toContain('#inlineBrand');
+    });
+});

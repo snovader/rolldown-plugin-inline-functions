@@ -8,13 +8,22 @@ import {
 } from './declarations.ts';
 import { InlineError } from './errors.ts';
 import { assemble, type Edit, type SourceMap } from './source-map.ts';
-import { template, type Inlined } from './specialization.ts';
+import { template, type Inlined, type Receiver } from './specialization.ts';
 import { roleOf, walkOwn, walkValues, type Node } from './syntax.ts';
 
 /** A module's transformed code, and the map from it to the module's source */
 export interface Transformed {
     code: string;
     map: SourceMap;
+}
+
+/** How `inline()` expands a module's functions */
+export interface InlineOptions {
+    /**
+     * Whether a copy of a private method checks, as a call did, that its
+     * receiver is an instance of the class. Defaults to true.
+     */
+    checkReceiver?: boolean;
 }
 
 /** What the expansions of one module share */
@@ -24,13 +33,18 @@ interface Module {
     /** The functions that `@inline` marks */
     marked: Set<ESTree.Function>;
     bindings: Bindings;
+    checkReceiver: boolean;
 }
 
 /**
  * Expand the `@inline` functions of one module into their callers, and remove
  * them. Throws an `InlineError` for a use that it can't expand safely.
  */
-export function inline(code: string, id: string): Transformed {
+export function inline(
+    code: string,
+    id: string,
+    { checkReceiver = true }: InlineOptions = {}
+): Transformed {
     // The transform hook's AST lacks the comments that mark the functions.
     const { program, comments, errors } = parseSync(id, code);
     if (errors.length > 0) {
@@ -50,7 +64,8 @@ export function inline(code: string, id: string): Transformed {
         code,
         edits: [],
         marked: new Set(),
-        bindings: moduleBindings(program)
+        bindings: moduleBindings(program),
+        checkReceiver
     };
     const inlined: Array<[Scope, Declaration, number]> = [];
     for (const scope of all) {
@@ -79,13 +94,12 @@ export function inline(code: string, id: string): Transformed {
             references.set(scope, found);
         }
 
-        const calls = expand(module, scope, declaration, found.brand);
+        const { calls, readsBrand } = expand(module, scope, declaration, found);
         checkReferences(declaration, found, calls);
 
         // The copies of a class's methods share one brand, which the first
-        // method that has a copy leaves in its place
-        const declaresBrand =
-            found.brand != null && calls.size > 0 && !branded.has(scope);
+        // method that has a copy that reads it leaves in its place
+        const declaresBrand = readsBrand && !branded.has(scope);
         if (declaresBrand) {
             branded.add(scope);
         }
@@ -119,16 +133,21 @@ function removal(
     };
 }
 
-/**
- * Replace the body of each caller of `declaration` with a copy of its body.
- * Returns the callees of the calls that it expanded.
- */
+/** What the expansion of one function did */
+interface Expansion {
+    /** The callees of the calls that it expanded */
+    calls: Set<Node>;
+    /** Whether a copy reads the class's brand */
+    readsBrand: boolean;
+}
+
+/** Replace the body of each caller of `declaration` with a copy of its body. */
 function expand(
     module: Module,
     scope: Scope,
     declaration: Declaration,
-    brand: string | undefined
-): Set<Node> {
+    { brand }: References
+): Expansion {
     const { fn } = declaration;
     const name = declaration.name!;
     if (fn.async || fn.generator || fn.body == null) {
@@ -150,8 +169,19 @@ function expand(
     const inlined: Inlined = { name, body: fn.body, params };
     checkBody(inlined);
 
-    const expandInto = template(module.code, inlined, module.bindings, brand);
+    const receiver: Receiver | undefined =
+        module.checkReceiver && brand != null
+            ? { brand, checks: scope.receiverChecks! }
+            : undefined;
+    const expandInto = template(
+        module.code,
+        inlined,
+        module.bindings,
+        receiver
+    );
+
     const calls = new Set<Node>();
+    let readsBrand = false;
     for (const { fn: caller, className } of scope.callers) {
         const body = caller.body;
         if (caller === fn || body == null || body.body.length !== 1) {
@@ -184,15 +214,13 @@ function expand(
             );
         }
 
+        const { pieces, branded } = expandInto(caller, call, className);
+        readsBrand ||= branded;
         calls.add(callee.node);
-        module.edits.push({
-            start: body.start,
-            end: body.end,
-            pieces: expandInto(caller, call, className)
-        });
+        module.edits.push({ start: body.start, end: body.end, pieces });
     }
 
-    return calls;
+    return { calls, readsBrand };
 }
 
 /** The name that a call's callee refers to a function or private method by */

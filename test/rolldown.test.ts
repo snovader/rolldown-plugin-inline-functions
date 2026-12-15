@@ -12,6 +12,7 @@ import { load } from '#test/modules';
 const SCALES = fileURLToPath(new URL('fixtures/scales.ts', import.meta.url));
 const PLAIN = fileURLToPath(new URL('fixtures/plain.ts', import.meta.url));
 const USES_ARGUMENTS = fileURLToPath(new URL('fixtures/uses-arguments.ts', import.meta.url));
+const READER = fileURLToPath(new URL('fixtures/reader.ts', import.meta.url));
 
 /** The bundle that rolldown builds from `input` with the plugin */
 async function bundle(input: string, options?: InlineFunctionsOptions): Promise<OutputChunk> {
@@ -74,6 +75,30 @@ it.each<[string, InlineFunctionsOptions]>([
 ])('inlines in a module that is %s', async (_, options) => {
     const { code } = await bundle(SCALES, options);
     expect(code).not.toContain('scaled');
+});
+
+/** A reader of the bundle that `options` build, through a proxy of one */
+async function proxiedReader(options: InlineFunctionsOptions): Promise<[string, () => number]> {
+    const { code } = await bundle(READER, options);
+    const { Reader } = (await load(code)) as {
+        Reader: new (view: DataView) => { getUint16: (position: number) => number };
+    };
+    const reader = new Proxy(new Reader(new DataView(new Int16Array([-2]).buffer)), {});
+    return [code, () => reader.getUint16(0)];
+}
+
+it("checks a private method's receiver in each copy, as the call did", async () => {
+    const [code, read] = await proxiedReader({});
+    expect(code).not.toContain('#read');
+    expect(code.match(/this\.#inlineBrand;/g)).toHaveLength(2);
+    expect(read).toThrow(TypeError);
+});
+
+it('runs a copy for any receiver where checkReceiver is false', async () => {
+    const [code, read] = await proxiedReader({ checkReceiver: false });
+    expect(code).not.toContain('#read');
+    expect(code).not.toContain('#inlineBrand');
+    expect(read()).toBe(65534);
 });
 
 /** Builds `input` with the plugin, and returns the ids that its hook was called with. */
