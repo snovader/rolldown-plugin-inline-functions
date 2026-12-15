@@ -5,7 +5,7 @@ import { defineConfig } from 'oxlint';
 export default defineConfig({
     // The tests run on hypotes, whose rules see what they declare and expect
     extends: [oxlint, hypotes],
-    ignorePatterns: ['.yarn', 'dist'],
+    ignorePatterns: ['.yarn', 'dist', 'packed'],
     rules: {
         // A module in a parent directory is imported by a private path of
         // package.json's `imports`, such as `#source/inline`, rather than by

@@ -161,14 +161,29 @@ them: the author does.
   as `test/rolldown.test.ts` does for builds of `test/fixtures/`. Import what
   the package doesn't export by its private path, as `test/inline.test.ts`
   imports `#source/inline`.
-- For each kind of use that the plugin rejects, test that it raises its error. A
-  use that it accepts wrongly changes what a build does without a word, so a
-  rejection is as much a part of the contract as an expansion.
+- For each kind of use that the plugin rejects, test that it raises its error,
+  in `test/rejection.test.ts`. A use that it accepts wrongly changes what a
+  build does without a word, so a rejection is as much a part of the contract as
+  an expansion.
 - Prefer a test that runs the transformed code and compares what it does with
-  the source's, over one that only reads the transformed text. Prefer property
-  tests, with `it.prop` of `hypotes/fast-check`, where the inputs can be
-  generated, and check that a property test fails against code that loses the
-  property.
+  the source's, over one that only reads the transformed text.
+  `expectSameBehavior()`, of `test/modules.ts`, runs the same calls on a module
+  before and after the transformation, and compares their results, their errors
+  and the module's `log` of side effects. The property test of
+  `test/behavior.test.ts` does so for generated bodies: add what the plugin
+  newly accepts to its expressions, and check that the test fails against code
+  that loses the property.
+- `test/source-map.test.ts` looks positions of the transformed code up in the
+  map, with Node's `SourceMap`.
+- `test/package.test.ts` packs the package with `@snovader/pack`, installs the
+  tarball in a temporary project with npm, and builds the README's quick start
+  there, from the README's own samples, so that the README and the published
+  package are tested together. It needs the network, and is skipped on Windows,
+  where `@snovader/pack` can't start npm. `yarn test` packs in the test, which
+  builds `dist/`. `yarn test:dist` packs first, into `packed/`, and names it
+  with `SNOVADER_PACKED`, by a path from the repository's root, since Yarn's
+  shell has no `$PWD` on Windows, so that the test takes that tarball, and
+  doesn't rebuild `dist/` under the tests that run on it.
 - Use meaningful test names and keep grouping shallow. Add `describe` blocks
   when they organize related behavior, rather than repeating the file's
   identity.
@@ -219,8 +234,10 @@ them: the author does.
   and a table for what a reader looks up. Leave out emoji, praise of the
   package, and sections that say nothing a reader needs.
 - State only what was checked. Run every sample and command before committing
-  it, on the built package. Say in the pull request what was run, and what
-  wasn't.
+  it, on the built package. `test/package.test.ts` does so for the quick start:
+  it takes the first two `ts` samples as the configuration and the module, and
+  the first `js` sample as the bundle that they build, so keep them in that
+  order. Say in the pull request what was run, and what wasn't.
 - A change to what the plugin accepts, rejects or exports changes the README in
   the same change.
 - Don't add other documentation files, such as a changelog or a contributing
@@ -251,8 +268,9 @@ them: the author does.
 
 - Run the checks from the repository's root: `yarn format:check`,
   `yarn lint:check`, `yarn typecheck`, `yarn test`, and `yarn test:dist`, which
-  builds the package and runs the tests on the bundle.
-  `.github/workflows/ci.yml` runs the same checks in CI.
+  packs the package and runs the tests on the bundle. `yarn check-tarball`
+  checks a tarball of `packed/` on its own. `.github/workflows/ci.yml` runs the
+  same checks in CI.
 - `yarn typecheck` checks the types with `tsrs --fast`, a Rust port of
   TypeScript 7 in beta, and oxlint runs its type-aware rules through tsrs's
   `tsrs-lint`. Its docs say that `--fast` can add or remove diagnostics in a few

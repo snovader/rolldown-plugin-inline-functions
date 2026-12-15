@@ -6,6 +6,7 @@ export default defineConfig({
     ignorePatterns: [
         '.yarn',
         'dist',
+        'packed',
         // Yarn writes these in a format of its own
         '**/package.json'
     ],

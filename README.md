@@ -12,11 +12,9 @@ is the code that you'd have written by hand for each variant.
 The plugin inlines only what you mark, and only whole forwarding functions. If
 it can't inline a marked function safely, the build fails.
 
-> The package isn't published yet.
-
 ## Quick start
 
-Install it, beside rolldown 1.5 or later:
+Install it, beside rolldown 1.5 or later, on Node 24.13.1 or later:
 
 ```sh
 npm install --save-dev rolldown-plugin-inline-functions
@@ -54,19 +52,26 @@ export function tripled(value: number): number {
 }
 ```
 
-The plugin rewrites the module to this, before Rolldown strips its types:
+Build it:
 
-```ts
+```sh
+npx rolldown -c
+```
+
+`dist/scales.js` has a copy of `scaled()` in each of its callers, and no
+`scaled()`:
+
+```js
+// source/scales.ts
 const DOUBLE = 2;
 const TRIPLE = 3;
-
-export function doubled(value: number): number {
-    return value * DOUBLE;
+function doubled(value) {
+	return value * DOUBLE;
 }
-
-export function tripled(value: number): number {
-    return value * TRIPLE;
+function tripled(value) {
+	return value * TRIPLE;
 }
+export { doubled, tripled };
 ```
 
 ## What it inlines
