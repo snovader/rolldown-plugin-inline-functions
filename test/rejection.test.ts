@@ -163,7 +163,12 @@ describe('a reference to the function', () => {
         ['export const other = { scale };'],
         ['export function other(value) { return scale(value, SIZE) + 1; }'],
         ['export const other = value => scale(value, SIZE);'],
-        ['export class Other { scaled(value) { return scale(value, SIZE); } }'],
+        ['export class Other { scaled = value => scale(value, SIZE); }'],
+        ['export class Other { static { scale(1, SIZE); } }'],
+        ['export const Other = class { scaled(value) { return scale(value, SIZE); } };'],
+        [
+            'export function other() { return class { scaled(value) { return scale(value, SIZE); } }; }'
+        ],
         ['export function other(scale) { return scale; }'],
         ['export function other() { const scale = 1; return scale; }'],
         ['function scale(value: string): string;']
@@ -175,7 +180,9 @@ describe('a reference to the function', () => {
     });
 
     it.each([
-        ['get scaled() { return this.#scale(1, SIZE); }'],
+        ['static get scaled() { return this.#scale(ONE, SIZE); }'],
+        ['static scaled(value) { return this.#scale(value, SIZE); }'],
+        ['scaled(value) { return class { inner() { return this.#scale(value, SIZE); } }; }'],
         ['scaled = () => this.#scale(1, SIZE);'],
         ['static scaled(scales) { return scales.#scale(1, SIZE); }'],
         ['has(other) { return #scale in other; }'],
@@ -191,6 +198,61 @@ class Scales {
             /Unsupported reference to @inline function #scale/
         );
     });
+});
+
+describe('a caller', () => {
+    it.each([
+        ['scaled(value) { return scale(value, SIZE); }'],
+        ['static scaled(value) { return scale(value, SIZE); }'],
+        ['get scaled() { return scale(ONE, SIZE); }'],
+        ['set scaled(value) { scale(value, SIZE); }'],
+        ['constructor(value) { scale(value, SIZE); }'],
+        ['#scaled(value) { return scale(value, SIZE); }'],
+        ['async *scaled(value) { return scale(value, SIZE); }']
+    ] as const)("may be a class's %s, for a function", member => {
+        const source = `
+/* @inline */
+function scale(value, size) { record(value * size); }
+export class Scales { ${member} }`;
+
+        const { code } = inline(source, 'scales.js');
+        expect(code).toContain('record(');
+        expect(code).not.toContain('scale(');
+    });
+
+    it.each([
+        ['scaled(value) { return this.#scale(value, SIZE); }'],
+        ['get scaled() { return this.#scale(ONE, SIZE); }'],
+        ['set scaled(value) { this.#scale(value, SIZE); }'],
+        ['constructor(value) { this.#scale(value, SIZE); }'],
+        ['#scaled(value) { return this.#scale(value, SIZE); }']
+    ] as const)("may be the class's %s, for a private method", member => {
+        const source = `
+export class Scales {
+    /* @inline */
+    #scale(value, size) { this.record(value * size); }
+    ${member}
+}`;
+
+        const { code } = inline(source, 'scales.js');
+        expect(code).toContain('this.record(');
+        expect(code).not.toContain('#scale(');
+    });
+
+    it.each([['scales.cjs'], ['scales.cts']] as const)(
+        "isn't a method in %s, whose functions may not be strict as a class is",
+        id => {
+            const source = `
+/* @inline */
+function scale(value, size) { return value * size; }
+class Scales { scaled(value) { return scale(value, SIZE); } }
+module.exports = Scales;`;
+
+            expect(() => inline(source, id)).toThrow(
+                /Unsupported reference to @inline function scale/
+            );
+        }
+    );
 });
 
 describe('a function that @inline marks', () => {

@@ -116,7 +116,7 @@ function expand(
 
     const expandInto = template(module.code, inlined, module.reassignable);
     const calls = new Set<Node>();
-    for (const { fn: caller } of scope.declarations) {
+    for (const caller of scope.callers) {
         const body = caller.body;
         if (caller === fn || body == null || body.body.length !== 1) {
             continue;
@@ -287,12 +287,12 @@ function checkReferences(
 
         const inside = node.start >= fn.start && node.end <= fn.end;
         const callers = name!.startsWith('#')
-            ? 'method of its class'
-            : 'function of its module';
+            ? "one of its class's instance methods, accessors or constructor"
+            : 'a function or method of its module';
         throw new InlineError(
             inside
                 ? `@inline function ${name} cannot refer to itself`
-                : `Unsupported reference to @inline function ${name}: it can only be called as the whole body of a ${callers}`,
+                : `Unsupported reference to @inline function ${name}: it can only be called as the whole body of ${callers}`,
             node.start
         );
     }

@@ -81,8 +81,12 @@ Mark a function with a comment that says only `@inline`, as `/* @inline */` or
 module and not exported, or a private instance method, as `#read()`. It is
 synchronous, and its parameters are plain names.
 
-Each of its callers is a function of the same module, or an instance method of
-the same class, whose body is one call of it:
+Each of its callers has a body that is one call of it, and is:
+
+- for a marked function, a function declared in the same module, or a method, an
+  accessor or the constructor of a class declared in it, static or not;
+- for a marked private method, an instance method, an accessor or the
+  constructor of the same class.
 
 - The caller passes its own parameters first, unchanged and in order.
 - After them, it passes identifiers, such as a constant, a function or a
@@ -106,14 +110,14 @@ The marked function is removed, with its comment.
 The build fails, with the module and the position of what's wrong, rather than
 leave a marked function as it is or change what it does:
 
-| What                 | Rejected when                                                                                                                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| The marked function  | It's exported, an arrow function, static, async or a generator. A parameter has a default, a pattern or `...`. It forwards to another marked function.                                     |
-| Its body             | It uses `arguments` or `eval`, calls itself, or, in a function, uses `this` or `new.target`. A nested function's own `this` and `arguments` are fine.                                      |
-| A replaced parameter | The body assigns to it, declares the name again, or uses it as `{ size }`. A method's name is used for anything but the method of a call.                                                  |
-| An argument          | It's any expression but an identifier or a string literal. Its name is declared with `let` or `var`, or is used in the body. A caller's own parameters are reordered, renamed or left out. |
-| A caller             | It calls the function as a statement, and the function returns a value.                                                                                                                    |
-| Any other reference  | The function is called in a body with other statements, in an arrow function or from a method, passed as a value, exported, or its name is declared again anywhere in the module.          |
+| What                 | Rejected when                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The marked function  | It's exported, an arrow function, static, async or a generator. A parameter has a default, a pattern or `...`. It forwards to another marked function.                                                                                                                                                                                                                                                   |
+| Its body             | It uses `arguments` or `eval`, calls itself, or, in a function, uses `this` or `new.target`. A nested function's own `this` and `arguments` are fine.                                                                                                                                                                                                                                                    |
+| A replaced parameter | The body assigns to it, declares the name again, or uses it as `{ size }`. A method's name is used for anything but the method of a call.                                                                                                                                                                                                                                                                |
+| An argument          | It's any expression but an identifier or a string literal. Its name is declared with `let` or `var`, or is used in the body. A caller's own parameters are reordered, renamed or left out.                                                                                                                                                                                                               |
+| A caller             | It calls the function as a statement, and the function returns a value.                                                                                                                                                                                                                                                                                                                                  |
+| Any other reference  | The function is called in a body with other statements, in an arrow function, a class's field or a nested class, passed as a value, exported, or its name is declared again anywhere in the module. A private method is called from a static method, or on another object than `this`. A function is called from a method in a CommonJS module or a script, whose functions aren't strict as a class is. |
 
 To tell the plugin's failures from a build's others, look for an `InlineError`
 among the errors of the error that the build throws. Rolldown adds the module's
