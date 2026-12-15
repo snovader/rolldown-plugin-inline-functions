@@ -1,31 +1,79 @@
+import { SourceMap } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'hypotes';
-import { rolldown } from 'rolldown';
-import { inlineFunctions } from 'rolldown-plugin-inline-functions';
+import { rolldown, type OutputChunk } from 'rolldown';
+import { inlineFunctions, type InlineFunctionsOptions } from 'rolldown-plugin-inline-functions';
+import { load } from '#test/modules';
 
 const SCALES = fileURLToPath(new URL('fixtures/scales.ts', import.meta.url));
+const USES_ARGUMENTS = fileURLToPath(new URL('fixtures/uses-arguments.ts', import.meta.url));
 
-interface Scales {
-    doubled: (value: number) => number;
-    tripled: (value: number) => number;
-}
-
-/** The code of the bundle that rolldown builds from `input` with the plugin */
-async function bundle(input: string): Promise<string> {
-    const build = await rolldown({ input, plugins: [inlineFunctions()] });
+/** The bundle that rolldown builds from `input` with the plugin */
+async function bundle(input: string, options?: InlineFunctionsOptions): Promise<OutputChunk> {
+    const build = await rolldown({ input, plugins: [inlineFunctions(options)] });
     try {
-        const { output } = await build.generate({ format: 'esm' });
-        return output[0].code;
+        // The map without the comment that names its file, which Node
+        // 24.13.1 fails to resolve from the `data:` URL that a test loads the
+        // code by
+        const { output } = await build.generate({ format: 'esm', sourcemap: 'hidden' });
+        return output[0];
     } finally {
         await build.close();
     }
 }
 
 it('inlines an annotated function in a build, which behaves as its source', async () => {
-    const code = await bundle(SCALES);
+    const { code } = await bundle(SCALES);
     expect(code).not.toContain('scaled');
 
-    const scales = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as Scales;
-    expect(scales.doubled(4)).toBe(8);
-    expect(scales.tripled(4)).toBe(12);
+    const scales = await load(code);
+    expect((scales.doubled as (value: number) => number)(4)).toBe(8);
+    expect((scales.tripled as (value: number) => number)(4)).toBe(12);
+});
+
+it("maps the bundle's copies of a function to the function in its source", async () => {
+    const { code, map } = await bundle(SCALES);
+    const lines = code.split('\n');
+    const line = lines.findIndex(text => text.includes('value * DOUBLE'));
+    expect(line).toBeGreaterThanOrEqual(0);
+
+    const entry = new SourceMap({
+        file: '',
+        sourceRoot: '',
+        version: 3,
+        sources: map!.sources,
+        sourcesContent: map!.sourcesContent,
+        names: map!.names,
+        mappings: map!.mappings
+    }).findEntry(line, lines[line].indexOf('value * DOUBLE'));
+    expect((entry as { originalSource: string }).originalSource).toMatch(/scales\.ts$/);
+    // `return value * factor;`, in `scaled()`
+    expect(entry).toHaveProperty('originalLine', 5);
+    expect(entry).toHaveProperty('originalColumn', 11);
+});
+
+it.each<[string, InlineFunctionsOptions]>([
+    ['excluded', { exclude: /fixtures\/scales/ }],
+    ['excluded by a glob', { exclude: '**/fixtures/**' }],
+    ['not included', { include: /\.js$/ }],
+    ['not included by a glob', { include: ['**/source/**'] }]
+])('leaves a module alone that is %s', async (_, options) => {
+    const { code } = await bundle(SCALES, options);
+    expect(code).toContain('function scaled');
+});
+
+it.each<[string, InlineFunctionsOptions]>([
+    ['included', { include: /fixtures\/.*\.ts$/ }],
+    ['included by a glob', { include: '**/fixtures/*.ts' }],
+    ['not excluded', { exclude: [/\.js$/, '**/source/**'] }]
+])('inlines in a module that is %s', async (_, options) => {
+    const { code } = await bundle(SCALES, options);
+    expect(code).not.toContain('scaled');
+});
+
+it('fails the build on an unsafe use, naming the module and the position', async () => {
+    const failure = bundle(USES_ARGUMENTS);
+
+    await expect(failure).rejects.toThrow(/@inline function scale cannot use arguments/);
+    await expect(failure).rejects.toThrow(/uses-arguments\.ts:5:11/);
 });

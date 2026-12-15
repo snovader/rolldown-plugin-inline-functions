@@ -7,10 +7,12 @@ intent, not a requirement to preserve every detail.
 ## Responsibilities and architecture
 
 - Give each function, class, and module a clear scope of responsibility. For
-  example, `index.ts` is the Rolldown plugin, `inline.ts` finds the annotated
-  functions of a module and expands each into its callers, `declarations.ts`
-  groups the functions and methods that can call one another, and
-  `specialization.ts` copies a function's body for one caller's arguments.
+  example, `index.ts` is the Rolldown plugin and its options, `inline.ts` finds
+  a module's marked functions, expands each into its callers and checks what's
+  left, `declarations.ts` groups the functions and methods that can call one
+  another, `syntax.ts` walks the tree and says what an identifier is where it
+  stands, `specialization.ts` copies a function's body for one caller's
+  arguments, and `source-map.ts` applies the edits and maps the result.
 - Search for existing implementations and related abstractions before adding
   code. Always consider reusability and where behavior belongs. Keep a helper
   local when its responsibility is local; share it when it has a coherent role
@@ -116,8 +118,21 @@ them: the author does.
 - The function that an annotation marks, and every reference to it, is gone from
   the output. A reference that wasn't expanded is an error, since a private name
   would no longer parse, and an ordinary one could resolve to a global.
-- Edit the module's text through the magic string that Rolldown passes to the
-  transform hook, so that what the plugin leaves alone keeps its positions.
+- The plugin doesn't resolve scopes. `roleOf()`, of `syntax.ts`, says what an
+  identifier is from where it stands: a name, as a property's, which refers to
+  nothing, a read, which is safe to replace, or anything else. A declaration, an
+  assignment's target and a position that it doesn't list are all "anything
+  else", and are rejected, so a kind of node that the plugin hasn't met fails
+  the build rather than passing as safe. Add a position to `READS` only when an
+  identifier there is read and nothing more.
+- A copy of a body reads a caller's argument where the body used the parameter,
+  and runs with the caller's `arguments`, and for a function, its `this`. Each
+  difference from a call is either rejected or documented in the README: when
+  adding to what's accepted, find what the copy does differently first.
+- `inline()` returns the code with a source map that `source-map.ts` builds from
+  the pieces of the result, each with the offset that it's from, rather than
+  through a magic string, which maps inserted text to where it was inserted. A
+  copied body maps to the function that it's a copy of.
 - The plugin parses a module itself, with `parseSync` of `rolldown/utils`, since
   the AST that Rolldown passes to the transform hook has no comments. It reads
   TypeScript's syntax before Rolldown strips it, as a function's `void` return
@@ -143,9 +158,9 @@ them: the author does.
   Node's test runner. Compare objects and arrays with `toStrictEqual`.
 - Import the plugin by the name that the package exports it under,
   `rolldown-plugin-inline-functions`, which `yarn test:dist` runs on the bundle,
-  as `test/rolldown.test.ts` does for a build of `test/fixtures/scales.ts`.
-  Import what the package doesn't export by its private path, as
-  `test/inline.test.ts` imports `#source/inline`.
+  as `test/rolldown.test.ts` does for builds of `test/fixtures/`. Import what
+  the package doesn't export by its private path, as `test/inline.test.ts`
+  imports `#source/inline`.
 - For each kind of use that the plugin rejects, test that it raises its error. A
   use that it accepts wrongly changes what a build does without a word, so a
   rejection is as much a part of the contract as an expansion.

@@ -1,0 +1,270 @@
+import { describe, expect, it } from 'hypotes';
+import { InlineError } from '#source/errors';
+import { inline } from '#source/inline';
+
+/** A module with one function, whose body uses `body`, and one caller of it */
+function moduleOf(body: string): string {
+    return `
+const SIZE = 4;
+/* @inline */
+function scale(value, size) { ${body} }
+export function scaled(value) { return scale(value, SIZE); }`;
+}
+
+describe('what a copied body would do differently in its caller', () => {
+    it.each([
+        ['return arguments.length * size;', /scale cannot use arguments/],
+        ['return [value].map(() => arguments[1]);', /scale cannot use arguments/],
+        ["return eval('size') * value;", /scale cannot use eval/],
+        ['return (() => eval)()(value);', /scale cannot use eval/],
+        ['return this.factor * size;', /scale cannot use this/],
+        ['return [value].map(item => this ?? item);', /scale cannot use this/],
+        ['return new.target ?? size;', /scale cannot use new\.target/],
+        ['return value > 0 ? scale(value - 1, size) : size;', /scale cannot refer to itself/]
+    ] as const)('rejects %s', (body, error) => {
+        expect(() => inline(moduleOf(body), 'scales.js')).toThrow(error);
+    });
+
+    it("accepts a nested function's own this and arguments", () => {
+        const body = 'return function () { return [this, arguments, size]; }.call(value);';
+        const { code } = inline(moduleOf(body), 'scales.js');
+        expect(code).toContain('return [this, arguments, SIZE];');
+    });
+
+    it('accepts this in a private method, whose callers share it', () => {
+        const source = `
+class Scales {
+    /* @inline */
+    #scale(value, size) { return this.factor * value * size; }
+    scaled(value) { return this.#scale(value, SIZE); }
+}`;
+        expect(inline(source, 'scales.js').code).toContain('return this.factor * value * SIZE;');
+    });
+});
+
+describe('a parameter that a caller replaces', () => {
+    it.each([
+        ['size = value; return size;'],
+        ['size++; return value;'],
+        ['[size] = [value]; return size;'],
+        ['({ size } = value); return size;'],
+        ['for (size of value) {} return size;'],
+        ['return [1].map(size => size * value);'],
+        ['{ const size = 1; return size * value; }'],
+        ['function size() {} return size(value);'],
+        ['return { size };'],
+        ['try { return value; } catch (size) { return size; }']
+    ] as const)('is rejected where %s binds or assigns it', body => {
+        expect(() => inline(moduleOf(body), 'scales.js')).toThrow(
+            /Unsupported use of @inline parameter size/
+        );
+    });
+
+    it.each([
+        ['return value * size;', 'return value * SIZE;'],
+        ['return size;', 'return SIZE;'],
+        ['return value[size];', 'return value[SIZE];'],
+        ['return -size + typeof size;', 'return -SIZE + typeof SIZE;'],
+        ['return value ? size : [size, ...size];', 'return value ? SIZE : [SIZE, ...SIZE];'],
+        ['return `${size}` + { [size]: size }.x;', 'return `${SIZE}` + { [SIZE]: SIZE }.x;'],
+        ['const local = size; return local;', 'const local = SIZE; return local;'],
+        ['if (size) { throw size; } return value;', 'if (SIZE) { throw SIZE; } return value;'],
+        ['return value.size + { size: 1 }.size;', 'return value.size + { size: 1 }.size;']
+    ] as const)('is replaced where %s reads it', (body, expanded) => {
+        expect(inline(moduleOf(body), 'scales.js').code).toContain(expanded);
+    });
+
+    it('is replaced under a type assertion, and not in a type', () => {
+        const source = `
+const SIZE = 4;
+/* @inline */
+function scale(value: number, size: number): number {
+    const typed: typeof size = (size as number) + size!;
+    return typed * value;
+}
+export function scaled(value: number): number { return scale(value, SIZE); }`;
+
+        expect(inline(source, 'scales.ts').code).toContain(
+            'const typed: typeof size = (SIZE as number) + SIZE!;'
+        );
+    });
+});
+
+describe('an argument', () => {
+    it.each([
+        ['let', /must be a constant: SIZE is declared with let or var/],
+        ['var', /must be a constant: SIZE is declared with let or var/]
+    ] as const)('is rejected when %s declares it', (kind, error) => {
+        const source = `
+export ${kind} SIZE = 4;
+/* @inline */
+function scale(value, size) { return value * size; }
+export function scaled(value) { return scale(value, SIZE); }`;
+
+        expect(() => inline(source, 'scales.js')).toThrow(error);
+    });
+
+    it('is rejected when a pattern declares it with let', () => {
+        const source = `
+let { sizes: [SIZE = 1] } = globalThis;
+/* @inline */
+function scale(value, size) { return value * size; }
+export function scaled(value) { return scale(value, SIZE); }`;
+
+        expect(() => inline(source, 'scales.js')).toThrow(/must be a constant/);
+    });
+
+    it.each([
+        ['arguments', /cannot be arguments/],
+        ['value', /Conflicting @inline name value/],
+        ['4', /must be an identifier or a literal method name/],
+        ['SIZE + 1', /must be an identifier or a literal method name/],
+        ['this', /must be an identifier or a literal method name/]
+    ] as const)('is rejected as %s', (arg, error) => {
+        const source = `
+/* @inline */
+function scale(value, size) { return value * size; }
+export function scaled(value) { return scale(value, ${arg}); }`;
+
+        expect(() => inline(source, 'scales.js')).toThrow(error);
+    });
+
+    it('may share its name with a property of the body', () => {
+        const source = `
+const buffer = 4;
+/* @inline */
+function scale(value, size) { return value.buffer * size; }
+export function scaled(value) { return scale(value, buffer); }`;
+
+        expect(inline(source, 'scales.js').code).toContain('return value.buffer * buffer;');
+    });
+});
+
+describe('a reference to the function', () => {
+    it.each([
+        ['export const other = { scale: 1 }.scale;'],
+        ['export function other(value) { return value.scale; }'],
+        ['export function other() { scale: for (;;) { break scale; } }'],
+        ['export class Other { scale() { return 1; } }'],
+        ['export type Scale = { scale: number };'],
+        ['export function other(value: { scale: number }): number { return value.scale; }']
+    ] as const)("isn't found in %s, which only shares its name", other => {
+        const source = `${moduleOf('return value * size;')}\n${other}`;
+        const { code } = inline(source, 'scales.ts');
+
+        expect(code).toContain('return value * SIZE;');
+        expect(code).toContain(other);
+    });
+
+    it.each([
+        ['export { scale };'],
+        ['export default scale;'],
+        ['export const other = scale;'],
+        ['export const other = { scale };'],
+        ['export function other(value) { return scale(value, SIZE) + 1; }'],
+        ['export const other = value => scale(value, SIZE);'],
+        ['export class Other { scaled(value) { return scale(value, SIZE); } }'],
+        ['export function other(scale) { return scale; }'],
+        ['export function other() { const scale = 1; return scale; }'],
+        ['function scale(value: string): string;']
+    ] as const)('is rejected in %s', other => {
+        const source = `${moduleOf('return value * size;')}\n${other}`;
+        expect(() => inline(source, 'scales.ts')).toThrow(
+            /Unsupported reference to @inline function scale/
+        );
+    });
+
+    it.each([
+        ['get scaled() { return this.#scale(1, SIZE); }'],
+        ['scaled = () => this.#scale(1, SIZE);'],
+        ['static scaled(scales) { return scales.#scale(1, SIZE); }'],
+        ['has(other) { return #scale in other; }'],
+        ['other(scales) { return scales.#scale(1, SIZE); }']
+    ] as const)('is rejected for a private method in %s', member => {
+        const source = `
+class Scales {
+    /* @inline */
+    #scale(value, size) { return value * size; }
+    ${member}
+}`;
+        expect(() => inline(source, 'scales.js')).toThrow(
+            /Unsupported reference to @inline function #scale/
+        );
+    });
+});
+
+describe('a function that @inline marks', () => {
+    it.each([
+        [
+            'export function scale(value, size) { return value * size; }',
+            /Expected a local function/
+        ],
+        ['const scale = (value, size) => value * size;', /Expected a local function/],
+        ['class Scales { static #scale() {} }', /Expected a local function/],
+        ['async function scale(value, size) { return value * size; }', /synchronous body/],
+        ['function* scale(value, size) { return value * size; }', /synchronous body/],
+        ['function scale(value, size = 1) { return value * size; }', /simple parameters/],
+        ['function scale({ value }, size) { return value * size; }', /simple parameters/],
+        ['function scale(value, ...size) { return value * size; }', /simple parameters/]
+    ] as const)('is rejected as %s', (declaration, error) => {
+        const source = `
+/* @inline */
+${declaration}
+export function scaled(value) { return scale(value, SIZE); }`;
+
+        expect(() => inline(source, 'scales.js')).toThrow(error);
+    });
+
+    it('is rejected when it forwards to another', () => {
+        const source = `
+/* @inline */
+function scale(value, size) { return value * size; }
+/* @inline */
+function twice(value, size) { return scale(value, size); }
+export function scaled(value) { return twice(value, SIZE); }`;
+
+        expect(() => inline(source, 'scales.js')).toThrow(
+            /cannot forward to scale, which is @inline too/
+        );
+    });
+
+    it('is rejected when a caller drops the value that it returns, whatever its type says', () => {
+        const source = `
+/* @inline */
+function scale(value: number, size: number): void {
+    if (value > size) {
+        return report(value);
+    }
+}
+export function scaled(value: number): void { scale(value, SIZE); }`;
+
+        expect(() => inline(source, 'scales.ts')).toThrow(
+            /Expected a return of scale\(\), which returns a value/
+        );
+    });
+
+    it('is removed without callers', () => {
+        const source = `/* @inline */
+function scale(value, size) { return value * size; }
+export const SIZE = 4;`;
+
+        expect(inline(source, 'scales.js').code.trim()).toBe('export const SIZE = 4;');
+    });
+});
+
+it('reports where in the module an unsafe use is', () => {
+    const source = moduleOf('return arguments.length * size;');
+
+    let thrown: unknown;
+    try {
+        inline(source, 'scales.js');
+    } catch (error) {
+        thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(InlineError);
+    expect((thrown as InlineError).position).toBe(source.indexOf('arguments'));
+});
+
+it("reports a module that doesn't parse", () => {
+    expect(() => inline('/* @inline */ function (', 'scales.js')).toThrow(InlineError);
+});
