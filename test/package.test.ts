@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { installNodeModules, pack, succeed } from '@snovader/pack';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
@@ -40,6 +40,12 @@ describe.skipIf(process.platform === 'win32')('the packed package', () => {
     // A project that installs the tarball and rolldown, with the files of the
     // README's quick start
     beforeAll(() => {
+        // `yarn test:dist` names its tarballs' directory from the
+        // repository's root, since Yarn's shell has no `$PWD` on Windows.
+        // `pack` and npm read the tarball from other directories.
+        if (process.env.SNOVADER_PACKED) {
+            process.env.SNOVADER_PACKED = resolve(ROOT, process.env.SNOVADER_PACKED);
+        }
         const tarball = pack(ROOT, sandbox);
         installNodeModules(consumer, [tarball, `rolldown@${installedVersion('rolldown')}`]);
 

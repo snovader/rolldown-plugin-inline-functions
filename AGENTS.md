@@ -181,8 +181,9 @@ them: the author does.
   package are tested together. It needs the network, and is skipped on Windows,
   where `@snovader/pack` can't start npm. `yarn test` packs in the test, which
   builds `dist/`. `yarn test:dist` packs first, into `packed/`, and names it
-  with `SNOVADER_PACKED`, so that the test takes that tarball, and doesn't
-  rebuild `dist/` under the tests that run on it.
+  with `SNOVADER_PACKED`, by a path from the repository's root, since Yarn's
+  shell has no `$PWD` on Windows, so that the test takes that tarball, and
+  doesn't rebuild `dist/` under the tests that run on it.
 - Use meaningful test names and keep grouping shallow. Add `describe` blocks
   when they organize related behavior, rather than repeating the file's
   identity.
