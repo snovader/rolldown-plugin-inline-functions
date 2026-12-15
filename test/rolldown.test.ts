@@ -2,7 +2,11 @@ import { SourceMap } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'hypotes';
 import { rolldown, type OutputChunk } from 'rolldown';
-import { inlineFunctions, type InlineFunctionsOptions } from 'rolldown-plugin-inline-functions';
+import {
+    inlineFunctions,
+    InlineError,
+    type InlineFunctionsOptions
+} from 'rolldown-plugin-inline-functions';
 import { load } from '#test/modules';
 
 const SCALES = fileURLToPath(new URL('fixtures/scales.ts', import.meta.url));
@@ -108,4 +112,15 @@ it('fails the build on an unsafe use, naming the module and the position', async
 
     await expect(failure).rejects.toThrow(/@inline function scale cannot use arguments/);
     await expect(failure).rejects.toThrow(/uses-arguments\.ts:5:11/);
+});
+
+it("fails with the error itself among the build's errors, with where it is", async () => {
+    const failure: unknown = await bundle(USES_ARGUMENTS).catch((error: unknown) => error);
+    const [error] = (failure as { errors: unknown[] }).errors;
+
+    expect(error).toBeInstanceOf(InlineError);
+    expect(error).toHaveProperty('plugin', 'inline-functions');
+    expect(error).toHaveProperty('loc.line', 5);
+    expect(error).toHaveProperty('loc.column', 11);
+    expect((error as { id: string }).id).toMatch(/uses-arguments\.ts$/);
 });

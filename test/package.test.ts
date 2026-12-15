@@ -16,6 +16,17 @@ function readmeSamples(language: string): string[] {
     return Array.from(readme.matchAll(fences), match => match[1]);
 }
 
+/**
+ * Code without the comments that say which module each part is from, which
+ * rolldown writes differently from one version to another
+ */
+function withoutComments(code: string): string {
+    return code
+        .split('\n')
+        .filter(line => !line.startsWith('//'))
+        .join('\n');
+}
+
 /** The version of a package that this repository installs */
 function installedVersion(name: string): string {
     const manifest = require(`${name}/package.json`) as { version: string };
@@ -75,16 +86,18 @@ describe.skipIf(process.platform === 'win32')('the packed package', () => {
         command(join(consumer, 'node_modules/rolldown/bin/cli.mjs'), ['-c']);
 
         const bundle = readFileSync(join(consumer, 'dist/scales.js'), 'utf8');
-        expect(bundle).toBe(BUNDLE);
+        expect(withoutComments(bundle)).toBe(withoutComments(BUNDLE));
 
         const script = `const { doubled, tripled } = await import('./dist/scales.js');
 console.log(doubled(4), tripled(4));`;
         expect(command('--input-type=module', ['--eval', script])).toBe('8 12\n');
     });
 
-    it('exports the plugin alone, with its types', () => {
+    it('exports the plugin and its error, with their types', () => {
         const script = `console.log(Object.keys(await import('rolldown-plugin-inline-functions')).join());`;
-        expect(command('--input-type=module', ['--eval', script])).toBe('inlineFunctions\n');
+        expect(command('--input-type=module', ['--eval', script])).toBe(
+            'InlineError,inlineFunctions\n'
+        );
 
         // The README's configuration, checked against the declarations
         const tsc = join(dirname(require.resolve('typescript/package.json')), 'bin/tsc');
