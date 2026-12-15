@@ -1,4 +1,4 @@
-import { expect, it } from 'hypotes';
+import { describe, expect, it } from 'hypotes';
 import { inline } from '#source/inline';
 
 const WRITER = `
@@ -172,3 +172,72 @@ ${declaration}`;
         expect(inline(source, 'late.ts').code).toContain('{ const value = LATE; return');
     }
 );
+
+describe('an imported argument', () => {
+    const source = `import { SIZE, storeWord } from './words.js';
+/* @inline */
+function put(bytes, value, store, size) { store(bytes, value); return size; }
+export function word(bytes, value) { return put(bytes, value, storeWord, SIZE); }`;
+
+    it('is read into a constant at the call', () => {
+        expect(inline(source, 'words.js').code).toContain(
+            'word(bytes, value) { const store = storeWord; const size = SIZE; store(bytes, value); return size; }'
+        );
+    });
+
+    it('is captured where the body uses the parameter nowhere, even where checkInitialized is false', () => {
+        const unused = source.replace('return size;', 'return 0;');
+        expect(inline(unused, 'words.js', { checkInitialized: false }).code).toContain(
+            'word(bytes, value) { const size = SIZE; storeWord(bytes, value); return 0; }'
+        );
+    });
+
+    it('is read where the body used the parameter where checkInitialized is false', () => {
+        expect(inline(source, 'words.js', { checkInitialized: false }).code).toContain(
+            'word(bytes, value) { storeWord(bytes, value); return SIZE; }'
+        );
+    });
+});
+
+describe("a private method's receiver check", () => {
+    const READER = `
+class Reader {
+    view;
+    #count = 0;
+    #size(position) { return position; }
+    get #width() { return 2; }
+    /* @inline */
+    #read(position, width) { BODY }
+    word(position) { return this.#read(position, WORD); }
+}`;
+
+    it.each([
+        ['a private method', 'return this.#size(position) * width;'],
+        [
+            'a private method that Rolldown may drop',
+            '/* @__PURE__ */ this.#size(position); return width;'
+        ],
+        ['an accessor', 'const size = this.#width; return size * width;'],
+        ['an optional private method', 'return this?.#size(position) ?? width;'],
+        ['a field', 'return this.#count + width;']
+    ])('reads the brand even where the body reads %s first', (_, body) => {
+        const output = inline(READER.replace('BODY', body), 'reader.js').code;
+        expect(output).toContain('word(position) { this.#inlineBrand; ');
+        expect(output).toContain(';#inlineBrand() {}');
+    });
+
+    it('reads the brand before an argument that the call read first', () => {
+        const source = `${READER.replace('BODY', 'return this.#size(position) * width;')}
+const WORD = Math.max(2);`;
+        expect(inline(source, 'reader.js').code).toContain(
+            'word(position) { this.#inlineBrand; const width = WORD; return this.#size(position) * width; }'
+        );
+    });
+
+    it('is left out, with the brand, where checkReceiver is false', () => {
+        const source = READER.replace('BODY', 'return this.view.getInt16(position) * width;');
+        const output = inline(source, 'reader.js', { checkReceiver: false }).code;
+        expect(output).toContain('word(position) { return this.view.getInt16(position) * WORD; }');
+        expect(output).not.toContain('#inlineBrand');
+    });
+});

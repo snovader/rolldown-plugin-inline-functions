@@ -1,3 +1,4 @@
+import { Script } from 'node:vm';
 import { describe, expect, it } from 'hypotes';
 import { InlineError } from '#source/errors';
 import { inline } from '#source/inline';
@@ -127,6 +128,42 @@ function scale(value, size) { return value * size; }
 export function scaled(value) { return scale(value, ${arg}); }`;
 
         expect(() => inline(source, 'scales.js')).toThrow(error);
+    });
+
+    it.each([
+        ['await', 'async function'],
+        ['yield', 'function*']
+    ])('is rejected as %s, an operator in an %s that the body declares', (name, kind) => {
+        const source = `
+const ${name} = 2;
+/* @inline */
+function scale(value, size) { return ${kind} () { return value * size; }; }
+function scaled(value) { return scale(value, ${name}); }
+module.exports.scaled = scaled;`;
+
+        expect(() => inline(source, 'scales.cjs')).toThrow(`An @inline argument cannot be ${name}`);
+    });
+
+    it.each([
+        ['implements'],
+        ['interface'],
+        ['let'],
+        ['package'],
+        ['private'],
+        ['protected'],
+        ['public'],
+        ['static']
+    ])('is rejected as %s, a reserved word in strict code that the body holds', name => {
+        const source = `
+function ${name}() { return 2; }
+/* @inline */
+function scale(size) { return function () { 'use strict'; return size(); }; }
+function scaled() { return scale(${name}); }
+module.exports.scaled = scaled;`;
+
+        // A script binds the name, so only its use in strict code fails
+        expect(() => new Script(source)).not.toThrow();
+        expect(() => inline(source, 'scales.cjs')).toThrow(`An @inline argument cannot be ${name}`);
     });
 
     it('may share its name with a property of the body', () => {
@@ -402,6 +439,18 @@ export function run() { return a() === b(); }`;
 /* @inline */ function apply(f) { const localValue = 15; return f('typeof localValue'); }
 export function run() { return apply(eval); }`;
         expect(() => inline(source, 'indirect.js')).toThrow(/eval/);
+    });
+
+    it.each([
+        ['the body', 'with ({ SIZE: 42 }) return x;'],
+        ['a nested function', 'return (function () { with ({ SIZE: 42 }) return x; })();']
+    ])('rejects with in %s, whose object could take a replaced name', (_, body) => {
+        const source = `
+const SIZE = 2;
+/* @inline */ function helper(x) { ${body} }
+function fn() { return helper(SIZE); }
+module.exports.run = fn;`;
+        expect(() => inline(source, 'with.cjs')).toThrow(/helper cannot use with/);
     });
 
     it('rejects direct eval that could name a removed declaration', () => {

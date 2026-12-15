@@ -11,6 +11,21 @@ export interface Inlined {
     params: string[];
 }
 
+/** What the copies of a function depend on, beyond its body */
+export interface Context {
+    bindings: Bindings;
+    /**
+     * Whether a copy reads each argument that might be uninitialized into a
+     * constant at the call, as the call read it
+     */
+    checkInitialized: boolean;
+    /**
+     * For a private method, the empty private method that a copy reads from
+     * `this` first, to check the receiver as the call did
+     */
+    brand?: string;
+}
+
 /** The pieces of the body's copy for the forwarding `call` in `fn` */
 export type Expand = (
     fn: ESTree.Function,
@@ -38,8 +53,7 @@ interface Use {
 export function template(
     code: string,
     { name, body, params }: Inlined,
-    bindings: Bindings,
-    brand?: string
+    { bindings, checkInitialized, brand }: Context
 ): Expand {
     const identifiers = new Set<string>();
     const uses: Use[] = [];
@@ -60,6 +74,15 @@ export function template(
         }
     });
 
+    // Replacing no use would drop the caller's only reference to the name,
+    // and TypeScript drops an import that nothing refers to, with the side
+    // effects of the module that it imports.
+    const used = new Set(uses.map(use => use.index));
+    const captures = (arg: ESTree.Argument, index: number): boolean =>
+        arg.type === 'Identifier' &&
+        bindings.eager.has(arg.name) &&
+        (checkInitialized || !used.has(index));
+
     return (fn, call, className) => {
         if (className && identifiers.has(className)) {
             throw new InlineError(
@@ -69,8 +92,17 @@ export function template(
         }
 
         const args = call.arguments;
-        const names = argumentNames(fn, params, args, identifiers, bindings);
-        const statements = prelude(fn, call, params, bindings.eager, brand);
+        const captured = args.map(
+            (arg, index) => index >= fn.params.length && captures(arg, index)
+        );
+        const names = argumentNames(fn, params, args, identifiers, {
+            reassignable: bindings.reassignable,
+            captured
+        });
+        const constants = argumentConstants(call, params, captured);
+        const statements = brand
+            ? [brandRead(call, brand), ...constants]
+            : constants;
 
         const pieces: Piece[] = [];
         let position = body.start;
@@ -116,40 +148,39 @@ export function template(
 }
 
 /**
- * The statements that a copy runs before the body, as a call does before it
- * enters the function: a private call checks its receiver first, and then
- * each argument is read, in order. Only the names that might be uninitialized
- * are read here, into constants named as the parameters, so that the body
- * reads those. The caller `fn`'s own parameters are its arguments already.
+ * A call of a private method reads the method from `this` before its
+ * arguments, which throws a `TypeError` for a receiver that isn't an instance.
+ * A copy reads the brand instead.
  */
-function prelude(
-    fn: ESTree.Function,
+function brandRead(call: ESTree.CallExpression, brand: string): Piece {
+    return { text: ` this.${brand};`, origin: call.start, verbatim: false };
+}
+
+/**
+ * The statements that read each `captured` argument into a constant named as
+ * the parameter, in order, as a call reads its arguments before it enters the
+ * function. The body then reads the constant. A statement that only read the
+ * name wouldn't do: Rolldown drops one, as it takes the read for having no
+ * effect. A caller's own parameters are never captured.
+ */
+function argumentConstants(
     call: ESTree.CallExpression,
     params: string[],
-    eager: Set<string>,
-    brand: string | undefined
+    captured: boolean[]
 ): Piece[] {
-    const statements: Piece[] = [];
-    if (brand) {
-        statements.push({
-            text: ` this.${brand};`,
-            origin: call.start,
-            verbatim: false
-        });
-    }
-
+    const constants: Piece[] = [];
     const args = call.arguments;
-    for (let index = fn.params.length; index < args.length; index++) {
+    for (let index = 0; index < args.length; index++) {
         const arg = args[index];
-        if (arg.type === 'Identifier' && eager.has(arg.name)) {
-            statements.push({
+        if (captured[index] && arg.type === 'Identifier') {
+            constants.push({
                 text: ` const ${params[index]} = ${arg.name};`,
                 origin: arg.start,
                 verbatim: false
             });
         }
     }
-    return statements;
+    return constants;
 }
 
 /**
@@ -202,17 +233,43 @@ function methodAccess(member: ESTree.MemberExpression, name: string): string {
 }
 
 /**
- * What each argument puts in the copied body: its own name, or the
- * parameter's, where `prelude()` reads the argument into a constant of that
- * name. A passed identifier must resolve to the same binding even in a nested
- * function and even when a different parameter becomes a local constant.
+ * The names that a script can bind, but that mean something else where a copy
+ * could read them: `eval` could turn an indirect call into a direct one, and
+ * `arguments` would be the caller's. In an async function, `await` is an
+ * operator, and in a generator, `yield` is. The others are reserved in strict
+ * code, which a body can hold in a class or a function with a directive.
+ */
+const UNSUBSTITUTABLE = new Set([
+    'arguments',
+    'await',
+    'eval',
+    'implements',
+    'interface',
+    'let',
+    'package',
+    'private',
+    'protected',
+    'public',
+    'static',
+    'yield'
+]);
+
+/**
+ * What each argument puts in the copied body: its name, the name of the
+ * method that it passes, or the parameter's, where `argumentConstants()` reads
+ * the argument into a constant of that name. A passed identifier must resolve
+ * to the same binding even in a nested function, and even when a different
+ * parameter becomes a local constant.
  */
 function argumentNames(
     fn: ESTree.Function,
     params: string[],
     args: ESTree.Argument[],
     identifiers: Set<string>,
-    { reassignable, eager }: Bindings
+    {
+        reassignable,
+        captured
+    }: { reassignable: Set<string>; captured: boolean[] }
 ): string[] {
     if (args.length !== params.length || fn.params.length > params.length) {
         throw new InlineError(
@@ -256,7 +313,7 @@ function argumentNames(
                 `Conflicting @inline name ${arg.name}`,
                 arg.start
             );
-        } else if (arg.name === 'arguments' || arg.name === 'eval') {
+        } else if (UNSUBSTITUTABLE.has(arg.name)) {
             throw new InlineError(
                 `An @inline argument cannot be ${arg.name}`,
                 arg.start
@@ -267,6 +324,6 @@ function argumentNames(
                 arg.start
             );
         }
-        return eager.has(arg.name) ? params[index] : arg.name;
+        return captured[index] ? params[index] : arg.name;
     });
 }

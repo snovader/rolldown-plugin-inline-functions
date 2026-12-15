@@ -21,6 +21,20 @@ export interface InlineFunctionsOptions {
      * matches. Defaults to what's in `node_modules`.
      */
     exclude?: Pattern | Pattern[];
+    /**
+     * Whether a copy reads each argument that might still be uninitialized
+     * when the caller runs, such as an import, into a constant at the call,
+     * as the call read it. Defaults to true. Without it, a copy reads the
+     * name where its body used the parameter, each time.
+     */
+    checkInitialized?: boolean;
+    /**
+     * Whether a copy of a private method checks, as the call did, that `this`
+     * is an instance of the class, and throws a `TypeError` if it isn't.
+     * Defaults to true. Without the check, a copy runs for any receiver, such
+     * as a proxy of an instance, as a public method's code would.
+     */
+    checkReceiver?: boolean;
 }
 
 const INCLUDE = /\.[cm]?[jt]sx?$/;
@@ -46,7 +60,10 @@ export function inlineFunctions(options: InlineFunctionsOptions = {}): Plugin {
             },
             handler(code, id) {
                 try {
-                    return inline(code, id);
+                    return inline(code, id, {
+                        checkInitialized: options.checkInitialized,
+                        checkReceiver: options.checkReceiver
+                    });
                 } catch (error) {
                     // The error itself, which Rolldown adds the module and the
                     // position's line to, and keeps among the build's errors

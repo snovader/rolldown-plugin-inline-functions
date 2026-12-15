@@ -1,7 +1,7 @@
 import { SourceMap } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'hypotes';
-import { rolldown, type OutputChunk } from 'rolldown';
+import { rolldown, type InputOptions, type OutputChunk } from 'rolldown';
 import {
     inlineFunctions,
     InlineError,
@@ -12,10 +12,19 @@ import { load } from '#test/modules';
 const SCALES = fileURLToPath(new URL('fixtures/scales.ts', import.meta.url));
 const PLAIN = fileURLToPath(new URL('fixtures/plain.ts', import.meta.url));
 const USES_ARGUMENTS = fileURLToPath(new URL('fixtures/uses-arguments.ts', import.meta.url));
+const READER = fileURLToPath(new URL('fixtures/reader.ts', import.meta.url));
+const LATE = fileURLToPath(new URL('fixtures/late.ts', import.meta.url));
+const COUNTED = fileURLToPath(new URL('fixtures/counted.ts', import.meta.url));
+const CHECKED = fileURLToPath(new URL('fixtures/checked.ts', import.meta.url));
+const UNUSED_ARGUMENT = fileURLToPath(new URL('fixtures/unused-argument.ts', import.meta.url));
 
-/** The bundle that rolldown builds from `input` with the plugin */
-async function bundle(input: string, options?: InlineFunctionsOptions): Promise<OutputChunk> {
-    const build = await rolldown({ input, plugins: [inlineFunctions(options)] });
+/** The bundle that rolldown builds from `input` with the plugin, and `others` */
+async function bundle(
+    input: string,
+    options?: InlineFunctionsOptions,
+    others?: InputOptions
+): Promise<OutputChunk> {
+    const build = await rolldown({ ...others, input, plugins: [inlineFunctions(options)] });
     try {
         // The map without the comment that names its file, which Node
         // 24.13.1 fails to resolve from the `data:` URL that a test loads the
@@ -74,6 +83,73 @@ it.each<[string, InlineFunctionsOptions]>([
 ])('inlines in a module that is %s', async (_, options) => {
     const { code } = await bundle(SCALES, options);
     expect(code).not.toContain('scaled');
+});
+
+it.each<[string, InlineFunctionsOptions, unknown]>([
+    ['throws at the call by default', {}, 'threw'],
+    ['is read where used where checkInitialized is false', { checkInitialized: false }, 123]
+])('an argument that is uninitialized at the call %s, in a bundle', async (_, options, result) => {
+    const { code } = await bundle(LATE, options);
+    expect(code).not.toContain('later(');
+
+    const { run } = (await load(code)) as { run: () => unknown };
+    expect(run()).toBe(result);
+});
+
+it.each<[string, InlineFunctionsOptions, number]>([
+    ['once by default', {}, 1],
+    ['at each use where checkInitialized is false', { checkInitialized: false }, 2]
+])("reads a CommonJS module's export %s, in a bundle", async (_, options, reads) => {
+    const { code } = await bundle(COUNTED, options);
+    expect(code).not.toContain('doubled(');
+
+    const counted = (await load(code)) as { twice: () => number; reads: () => number };
+    expect(counted.twice()).toBe(4);
+    expect(counted.reads()).toBe(reads);
+});
+
+it.each<[string, InlineFunctionsOptions]>([
+    ['by default', {}],
+    ['where checkInitialized is false', { checkInitialized: false }]
+])('keeps an import that only an unused parameter reads %s, in a bundle', async (_, options) => {
+    // Without verbatimModuleSyntax, TypeScript drops an import that's unused
+    const { code } = await bundle(UNUSED_ARGUMENT, options, { tsconfig: false });
+    expect(code).not.toContain('logged(');
+
+    const { run } = (await load(code)) as { run: () => number };
+    expect(run()).toBe(1);
+});
+
+it('checks the receiver where Rolldown drops the call of a private method in the copy', async () => {
+    const { code } = await bundle(CHECKED);
+    const { Checked } = (await load(code)) as { Checked: new () => { read: () => number } };
+
+    expect(new Checked().read()).toBe(42);
+    expect(() => new Proxy(new Checked(), {}).read()).toThrow(TypeError);
+});
+
+/** A reader of the bundle that `options` build, through a proxy of one */
+async function proxiedReader(options: InlineFunctionsOptions): Promise<[string, () => number]> {
+    const { code } = await bundle(READER, options);
+    const { Reader } = (await load(code)) as {
+        Reader: new (view: DataView) => { getUint16: (position: number) => number };
+    };
+    const reader = new Proxy(new Reader(new DataView(new Int16Array([-2]).buffer)), {});
+    return [code, () => reader.getUint16(0)];
+}
+
+it("checks a private method's receiver in each copy, as the call did", async () => {
+    const [code, read] = await proxiedReader({});
+    expect(code).not.toContain('#read');
+    expect(code.match(/this\.#inlineBrand;/g)).toHaveLength(2);
+    expect(read).toThrow(TypeError);
+});
+
+it('runs a copy for any receiver where checkReceiver is false', async () => {
+    const [code, read] = await proxiedReader({ checkReceiver: false });
+    expect(code).not.toContain('#read');
+    expect(code).not.toContain('#inlineBrand');
+    expect(read()).toBe(65534);
 });
 
 /** Builds `input` with the plugin, and returns the ids that its hook was called with. */

@@ -8,13 +8,27 @@ import {
 } from './declarations.ts';
 import { InlineError } from './errors.ts';
 import { assemble, type Edit, type SourceMap } from './source-map.ts';
-import { template, type Inlined } from './specialization.ts';
+import { template, type Context, type Inlined } from './specialization.ts';
 import { roleOf, walkOwn, walkValues, type Node } from './syntax.ts';
 
 /** A module's transformed code, and the map from it to the module's source */
 export interface Transformed {
     code: string;
     map: SourceMap;
+}
+
+/** How `inline()` expands a module's functions */
+export interface InlineOptions {
+    /**
+     * Whether a copy reads each argument that might be uninitialized into a
+     * constant at the call, as the call read it. Defaults to true.
+     */
+    checkInitialized?: boolean;
+    /**
+     * Whether a copy of a private method checks, as a call did, that its
+     * receiver is an instance of the class. Defaults to true.
+     */
+    checkReceiver?: boolean;
 }
 
 /** What the expansions of one module share */
@@ -24,13 +38,19 @@ interface Module {
     /** The functions that `@inline` marks */
     marked: Set<ESTree.Function>;
     bindings: Bindings;
+    checkInitialized: boolean;
+    checkReceiver: boolean;
 }
 
 /**
  * Expand the `@inline` functions of one module into their callers, and remove
  * them. Throws an `InlineError` for a use that it can't expand safely.
  */
-export function inline(code: string, id: string): Transformed {
+export function inline(
+    code: string,
+    id: string,
+    { checkInitialized = true, checkReceiver = true }: InlineOptions = {}
+): Transformed {
     // The transform hook's AST lacks the comments that mark the functions.
     const { program, comments, errors } = parseSync(id, code);
     if (errors.length > 0) {
@@ -50,7 +70,9 @@ export function inline(code: string, id: string): Transformed {
         code,
         edits: [],
         marked: new Set(),
-        bindings: moduleBindings(program)
+        bindings: moduleBindings(program),
+        checkInitialized,
+        checkReceiver
     };
     const inlined: Array<[Scope, Declaration, number]> = [];
     for (const scope of all) {
@@ -79,22 +101,20 @@ export function inline(code: string, id: string): Transformed {
             references.set(scope, found);
         }
 
-        const calls = expand(module, scope, declaration, found.brand);
+        const brand = module.checkReceiver ? found.brand : undefined;
+        const calls = expand(module, scope, declaration, brand);
         checkReferences(declaration, found, calls);
 
         // The copies of a class's methods share one brand, which the first
-        // method that has a copy leaves in its place
-        const declaresBrand =
-            found.brand != null && calls.size > 0 && !branded.has(scope);
+        // marked method leaves in its place. A method without a copy leaves it
+        // too, so that an instance still has a private member, and the class
+        // can't construct one object twice, as a base constructor allows.
+        const declaresBrand = brand != null && !branded.has(scope);
         if (declaresBrand) {
             branded.add(scope);
         }
         module.edits.push(
-            removal(
-                marker,
-                declaration,
-                declaresBrand ? found.brand : undefined
-            )
+            removal(marker, declaration, declaresBrand ? brand : undefined)
         );
     }
     return assemble(code, id, module.edits);
@@ -120,8 +140,9 @@ function removal(
 }
 
 /**
- * Replace the body of each caller of `declaration` with a copy of its body.
- * Returns the callees of the calls that it expanded.
+ * Replace the body of each caller of `declaration` with a copy of its body,
+ * which reads `brand` first if it's given. Returns the callees of the calls
+ * that it expanded.
  */
 function expand(
     module: Module,
@@ -150,7 +171,13 @@ function expand(
     const inlined: Inlined = { name, body: fn.body, params };
     checkBody(inlined);
 
-    const expandInto = template(module.code, inlined, module.bindings, brand);
+    const context: Context = {
+        bindings: module.bindings,
+        checkInitialized: module.checkInitialized,
+        brand
+    };
+    const expandInto = template(module.code, inlined, context);
+
     const calls = new Set<Node>();
     for (const { fn: caller, className } of scope.callers) {
         const body = caller.body;
@@ -218,10 +245,18 @@ function calleeOf(callee: Node): { name: string; node: Node } | undefined {
  * different template object.
  *
  * The scope's check for `eval`, of `checkReferences()`, covers a body too.
- * The check here comes first, to say that it's the function's own use.
+ * The check here comes first, to say that it's the function's own use. A
+ * `with` statement, in a script, could take a name that replaces a parameter
+ * for a property of its object.
  */
 function checkBody({ name, body }: Inlined): void {
     walkValues(body, (node, parent, key, grandparent) => {
+        if (node.type === 'WithStatement') {
+            throw new InlineError(
+                `@inline function ${name} cannot use with`,
+                node.start
+            );
+        }
         if (node.type === 'TaggedTemplateExpression') {
             throw new InlineError(
                 `@inline function ${name} cannot copy a tagged template`,

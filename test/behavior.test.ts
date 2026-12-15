@@ -1,6 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'hypotes';
 import { fc, it as property } from 'hypotes/fast-check';
-import { expectSameBehavior, type Call } from '#test/modules';
+import { inline } from '#source/inline';
+import { expectSameBehavior, run, type Call } from '#test/modules';
 
 it('computes the same with constants, functions and constructors in place', async () => {
     const source = `
@@ -450,4 +455,146 @@ export function run() { return kind(SUFFIX); }
 const SUFFIX = '!';`,
         [['run']]
     );
+});
+
+it.each([
+    ['a method', '#size() { return 1; }', 'this.#size()'],
+    ['an accessor', 'get #size() { return 1; }', 'this.#size']
+])('checks the receiver before the copy reads %s', async (_, size, read) => {
+    const code = await expectSameBehavior(
+        `
+const VALUE = 2;
+export const log = [];
+class C {
+    ${size}
+    /* @inline */ #get(value) { return ${read} + log.push(value); }
+    get() { return this.#get(VALUE); }
+}
+export function own() { return new C().get(); }
+export function borrowed() { return C.prototype.get.call({}); }
+export function proxied() { return new Proxy(new C(), {}).get(); }`,
+        [['own'], ['borrowed'], ['proxied']]
+    );
+    expect(code).toContain('this.#inlineBrand;');
+});
+
+it('runs a copy for any receiver where checkReceiver is false', async () => {
+    const source = `
+class C {
+    value = 2;
+    /* @inline */ #read(scale) { return this.value * scale; }
+    get x() { return this.#read(SCALE); }
+}
+const SCALE = 3;
+export function run() { return new Proxy(new C(), {}).x; }`;
+
+    expect(await run(source, [['run']])).toStrictEqual({
+        outcomes: [{ error: 'TypeError' }],
+        log: undefined
+    });
+    const { code } = inline(source, 'module.js', { checkReceiver: false });
+    expect(await run(code, [['run']])).toStrictEqual({
+        outcomes: [{ value: 6 }],
+        log: undefined
+    });
+});
+
+it.each([
+    ['that has a copy', 'read() { return this.#read(); }'],
+    ['that has no copy', '']
+])('keeps the private member of an instance, for a method %s', async (_, read) => {
+    const code = await expectSameBehavior(
+        `
+class Base { constructor(target) { return target; } }
+class C extends Base {
+    /* @inline */ #read() { return 42; }
+    ${read}
+}
+const target = {};
+export function construct() { new C(target); }`,
+        [['construct'], ['construct']]
+    );
+    expect(code).toContain('#inlineBrand() {}');
+});
+
+it('constructs one object twice where checkReceiver is false', async () => {
+    const source = `
+class Base { constructor(target) { return target; } }
+class C extends Base {
+    /* @inline */ #read() { return 42; }
+    read() { return this.#read(); }
+}
+const target = {};
+export function construct() { new C(target); }`;
+
+    expect(await run(source, [['construct'], ['construct']])).toStrictEqual({
+        outcomes: [{ value: undefined }, { error: 'TypeError' }],
+        log: undefined
+    });
+    const { code } = inline(source, 'module.js', { checkReceiver: false });
+    expect(await run(code, [['construct'], ['construct']])).toStrictEqual({
+        outcomes: [{ value: undefined }, { value: undefined }],
+        log: undefined
+    });
+});
+
+/**
+ * Writes `files` to a fresh directory, and returns what `run()` of `entry`
+ * returns. With `transform`, the plugin transforms each file that mentions
+ * `@inline` first.
+ */
+async function runFiles(
+    files: Record<string, string>,
+    entry: string,
+    transform: boolean
+): Promise<unknown> {
+    const directory = mkdtempSync(join(tmpdir(), 'inline-functions-'));
+    try {
+        for (const [name, source] of Object.entries(files)) {
+            const code =
+                transform && source.includes('@inline') ? inline(source, name).code : source;
+            writeFileSync(join(directory, name), code);
+        }
+        const module = (await import(pathToFileURL(join(directory, entry)).href)) as {
+            run: () => unknown;
+        };
+        return module.run();
+    } finally {
+        rmSync(directory, { recursive: true });
+    }
+}
+
+it('reads an import at the call while a cycle leaves it uninitialized', async () => {
+    const files = {
+        'scales.js': `
+import { FACTOR } from './factors.js';
+/* @inline */ function scaler(factor) { return value => value * factor; }
+export function scale() { return scaler(FACTOR); }`,
+        'factors.js': `
+import { scale } from './scales.js';
+let early;
+try { early = scale(); } catch (error) { early = () => error.name; }
+export const FACTOR = 3;
+export function run() { return [early(2), scale()(2)]; }`
+    };
+
+    const expected = ['ReferenceError', 6];
+    expect(await runFiles(files, 'factors.js', false)).toStrictEqual(expected);
+    expect(await runFiles(files, 'factors.js', true)).toStrictEqual(expected);
+});
+
+it('checks the receiver where the copy reads a private method only if this is not nullish', async () => {
+    const code = await expectSameBehavior(
+        `
+class C {
+    #size() { return 1; }
+    /* @inline */ #read() { return this?.#size() ?? 42; }
+    read() { return this.#read(); }
+}
+export function own() { return new C().read(); }
+export function nullish() { return C.prototype.read.call(null); }
+export function borrowed() { return C.prototype.read.call({}); }`,
+        [['own'], ['nullish'], ['borrowed']]
+    );
+    expect(code).toContain('this.#inlineBrand;');
 });
