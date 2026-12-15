@@ -1,0 +1,235 @@
+import { expect, it } from 'hypotes';
+import { fc, it as property } from 'hypotes/fast-check';
+import { expectSameBehavior, type Call } from '#test/modules';
+
+it('computes the same with constants, functions and constructors in place', async () => {
+    const source = `
+const TWO = 2;
+const half = value => value / 2;
+const floor = Math.floor;
+
+/* @inline */
+function convert(value, factor, round, ArrayType) {
+    return new ArrayType([round(value * factor), factor]);
+}
+export function doubled(value) { return convert(value, TWO, floor, Float64Array); }
+export function halved(value) { return convert(value, TWO, half, Int8Array); }`;
+
+    const code = await expectSameBehavior(source, [
+        ['doubled', 2.75],
+        ['halved', 7],
+        ['halved', 300],
+        ['doubled', 'not a number']
+    ]);
+    expect(code).not.toContain('convert');
+});
+
+it('calls a named method on its receiver, or not at all on a missing one', async () => {
+    const source = `
+const counter = {
+    count: 0,
+    up() { return ++this.count; },
+    down() { return --this.count; }
+};
+
+/* @inline */
+function step(target, method) { return [target?.[method](), counter[method]()]; }
+export function up(target) { return step(target, 'up'); }
+export function down(target) { return step(target, 'down'); }`;
+
+    await expectSameBehavior(source, [
+        ['up', null],
+        ['up', { up: () => 'called' }],
+        ['down', undefined],
+        ['down', {}]
+    ]);
+});
+
+it('keeps the order of side effects, and the errors thrown between them', async () => {
+    const source = `
+export const log = [];
+const record = value => { log.push(value); return value; };
+const fail = value => { throw new RangeError('no ' + value); };
+
+/* @inline */
+function visit(value, before, after) {
+    log.push('start');
+    try {
+        return before(value) + after(value);
+    } finally {
+        log.push('end');
+    }
+}
+export function both(value) { return visit(value, record, record); }
+export function failing(value) { return visit(value, record, fail); }`;
+
+    await expectSameBehavior(source, [
+        ['both', 1],
+        ['failing', 2],
+        ['both', 3]
+    ]);
+});
+
+it('returns nothing from a function that a caller calls as a statement', async () => {
+    const source = `
+export const log = [];
+
+/* @inline */
+function store(value, size) {
+    if (value < 0) {
+        return;
+    }
+    log.push(value * size);
+}
+export function byte(value) { store(value, BYTE); }
+export function word(value) { store(value, WORD); }
+const BYTE = 1;
+const WORD = 2;`;
+
+    await expectSameBehavior(source, [
+        ['byte', 5],
+        ['word', 5],
+        ['word', -1]
+    ]);
+});
+
+it("reads and writes an instance's state from a private method's copies", async () => {
+    const source = `
+const BYTE = 1;
+const WORD = 2;
+
+class Writer {
+    position = 0;
+    written = [];
+
+    /* @inline */
+    #put(value, size, method) {
+        this.written.push(value[method]());
+        this.position += size;
+        return this;
+    }
+    byte(value) { return this.#put(value, BYTE, 'toString'); }
+    word(value) { return this.#put(value, WORD, 'toFixed'); }
+}
+
+export function write(...values) {
+    const writer = new Writer();
+    for (const value of values) {
+        writer.byte(value).word(value);
+    }
+    return [writer.position, writer.written];
+}`;
+
+    await expectSameBehavior(source, [['write', 1, 2.5, 3]]);
+});
+
+it('reads a replaced parameter in a closure and in a nested function', async () => {
+    const source = `
+const SCALE = 3;
+
+/* @inline */
+function scaler(offset, scale) {
+    function nested(value) { return value * scale; }
+    return [1, 2].map(value => nested(value) + scale + offset);
+}
+export function scaled(offset) { return scaler(offset, SCALE); }`;
+
+    await expectSameBehavior(source, [['scaled', 10]]);
+});
+
+it("leaves a property and a label alone that share a parameter's name", async () => {
+    const source = `
+const SIZE = 4;
+
+/* @inline */
+function measure(value, size) {
+    size: for (;;) {
+        break size;
+    }
+    return { size: value.size * size }.size;
+}
+export function measured(value) { return measure(value, SIZE); }`;
+
+    const code = await expectSameBehavior(source, [['measured', { size: 5 }]]);
+    expect(code).toContain('{ size: value.size * SIZE }.size');
+});
+
+/** A module's constants, functions and method names, which callers pass */
+const PRELUDE = `
+export const log = [];
+const K0 = 0;
+const K1 = 3;
+const K2 = -2.5;
+const F0 = value => value;
+const F1 = value => -value;
+function F2(value) { log.push(value); return String(value); }
+`;
+const CONSTANTS = ['K0', 'K1', 'K2'];
+const FUNCTIONS = ['F0', 'F1', 'F2'];
+const METHODS = ['toString', 'valueOf', 'toLocaleString', 'missing'];
+
+/**
+ * Expressions over a function's parameters: `a` and `b`, which a caller
+ * forwards, and `k`, `f` and `m`, which it replaces with a constant, a
+ * function and a method's name. `k` is also a property's name, which stays.
+ */
+const expression = fc.letrec<{ expression: string }>(tie => ({
+    expression: fc.oneof(
+        { maxDepth: 4, withCrossShrink: true },
+        fc.constantFrom('a', 'b', 'k', '1', "'s'", 'null'),
+        fc
+            .tuple(
+                tie('expression'),
+                fc.constantFrom('+', '-', '*', '%', '<', '===', '??', '&&'),
+                tie('expression')
+            )
+            .map(([left, operator, right]) => `(${left} ${operator} ${right})`),
+        tie('expression').map(argument => `f(${argument})`),
+        tie('expression').map(receiver => `(${receiver})?.[m]()`),
+        tie('expression').map(receiver => `(${receiver})[m]()`),
+        tie('expression').map(value => `({ k: ${value} }).k`),
+        tie('expression').map(value => `(() => ${value})()`),
+        tie('expression').map(value => `[${value}, k].length`),
+        tie('expression').map(value => `\`\${${value}}\${k}\``),
+        fc
+            .tuple(tie('expression'), tie('expression'), tie('expression'))
+            .map(([test, yes, no]) => `(${test} ? ${yes} : ${no})`)
+    )
+}));
+
+/** The constant, function and method name that one caller passes */
+const specialization = fc.tuple(
+    fc.constantFrom(...CONSTANTS),
+    fc.constantFrom(...FUNCTIONS),
+    fc.constantFrom(...METHODS)
+);
+
+const value = fc.oneof(
+    fc.integer({ min: -4, max: 4 }),
+    fc.double({ noNaN: true }),
+    fc.constantFrom(null, undefined, 'text')
+);
+
+property.prop([
+    expression.expression,
+    fc.array(specialization, { minLength: 1, maxLength: 3 }),
+    fc.array(fc.tuple(value, value), { minLength: 1, maxLength: 3 })
+])(
+    'behaves the same for any expression of the parameters, in each specialization',
+    async (body, specializations, inputs) => {
+        const callers = specializations.map(
+            ([constant, fn, method], index) =>
+                `export function caller${index}(a, b) { return helper(a, b, ${constant}, ${fn}, '${method}'); }`
+        );
+        const source = `${PRELUDE}
+/* @inline */
+function helper(a, b, k, f, m) { log.push(a); return ${body}; }
+${callers.join('\n')}`;
+
+        const calls = specializations.flatMap((_, index) =>
+            inputs.map((args): Call => [`caller${index}`, ...args])
+        );
+        const code = await expectSameBehavior(source, calls);
+        expect(code).not.toContain('helper');
+    }
+);

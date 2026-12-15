@@ -12,8 +12,7 @@ is the code that you'd have written by hand for each variant.
 The plugin inlines only what you mark, and only whole forwarding functions. If
 it can't inline a marked function safely, the build fails.
 
-> The package isn't published yet. Source maps, and options to choose the files
-> that the plugin reads, are still to come.
+> The package isn't published yet.
 
 ## Quick start
 
@@ -72,40 +71,70 @@ export function tripled(value: number): number {
 
 ## What it inlines
 
-A marked function is a function declared in a module and not exported, or a
-private instance method, as `#read()`. It is synchronous, and its parameters are
-plain names.
+Mark a function with a comment that says only `@inline`, as `/* @inline */` or
+`// @inline`, right before it. A marked function is a function declared in a
+module and not exported, or a private instance method, as `#read()`. It is
+synchronous, and its parameters are plain names.
 
-Each of its callers is a function of the same module, or a method of the same
-class, whose body is one call of it:
+Each of its callers is a function of the same module, or an instance method of
+the same class, whose body is one call of it:
 
 - The caller passes its own parameters first, unchanged and in order.
 - After them, it passes identifiers, such as a constant, a function or a
-  constructor. Each replaces the parameter where the marked function reads it.
+  constructor. Each replaces the parameter wherever the marked function reads
+  it, in a nested function too. A property or a label of the same name stays as
+  it is.
 - A string literal names a method instead. Where the marked function calls
   `view[method](position)`, a caller that passes `'getInt8'` gets
   `view.getInt8(position)`.
-- The caller returns the call. It may call a marked function whose return type
-  is `void` as a statement.
+- The caller returns the call. It may call the marked function as a statement if
+  the function returns no value.
+
+A copy reads an identifier where the function used its parameter, rather than
+once at the call. So pass names whose values don't change: constants, functions,
+classes, imports, and globals such as `Uint16Array`.
+
+The marked function is removed, with its comment.
 
 ## What it rejects
 
-The build fails, rather than leave a marked function as it is, when:
+The build fails, with the module and the position of what's wrong, rather than
+leave a marked function as it is or change what it does:
 
-- `@inline` marks anything but a local function or a private instance method.
-- The marked function is async, a generator, or has a parameter that isn't a
-  plain name.
-- A caller passes fewer or more arguments than the marked function has
-  parameters, passes its own parameters reordered or renamed, or passes an
-  expression other than an identifier or a string literal.
-- An identifier that a caller passes is a name that the marked function's body
-  already uses.
-- The marked function assigns to a parameter that a caller replaces, or uses it
-  where the plugin can't tell that it's read.
-- A method name isn't an identifier, or the parameter that it replaces is used
-  for anything but the method of a call.
-- The marked function is referred to anywhere else, such as in a body with other
-  statements, or as a value.
+| What                 | Rejected when                                                                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The marked function  | It's exported, an arrow function, static, async or a generator. A parameter has a default, a pattern or `...`. It forwards to another marked function.                                     |
+| Its body             | It uses `arguments` or `eval`, calls itself, or, in a function, uses `this` or `new.target`. A nested function's own `this` and `arguments` are fine.                                      |
+| A replaced parameter | The body assigns to it, declares the name again, or uses it as `{ size }`. A method's name is used for anything but the method of a call.                                                  |
+| An argument          | It's any expression but an identifier or a string literal. Its name is declared with `let` or `var`, or is used in the body. A caller's own parameters are reordered, renamed or left out. |
+| A caller             | It calls the function as a statement, and the function returns a value.                                                                                                                    |
+| Any other reference  | The function is called in a body with other statements, in an arrow function or from a method, passed as a value, exported, or its name is declared again anywhere in the module.          |
+
+## Options
+
+```ts
+inlineFunctions({
+    include: /\/source\/.*\.ts$/,
+    exclude: ['**/generated/**']
+});
+```
+
+| Option    | Default                                   | Meaning                                              |
+| --------- | ----------------------------------------- | ---------------------------------------------------- |
+| `include` | `.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, ... | The modules that the plugin reads                    |
+| `exclude` | What's in `node_modules`                  | The modules that it leaves alone, among the included |
+
+Each takes a glob pattern, a regular expression, or an array of them, as
+Rolldown's [hook filters](https://rolldown.rs/apis/plugin-api/hook-filters) do.
+A regular expression is tested against a module's id with forward slashes. The
+plugin parses only the modules that contain `@inline`.
+
+## Source maps
+
+The plugin returns a source map for each module that it changes. A copy of a
+function's body maps to the function's own lines, so that a stack trace or a
+breakpoint in a caller leads to the code that you wrote. What replaces a
+parameter maps to the parameter.
 
 ## License
 

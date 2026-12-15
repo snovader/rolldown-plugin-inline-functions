@@ -1,19 +1,56 @@
 import type { Plugin } from 'rolldown';
+import { InlineError } from './errors.ts';
 import { inline } from './inline.ts';
+
+/**
+ * Which modules a filter matches by their ids: a glob pattern, or a regular
+ * expression, which is tested against the id with forward slashes
+ */
+export type Pattern = string | RegExp;
+
+export interface InlineFunctionsOptions {
+    /**
+     * The modules that the plugin reads. Defaults to JavaScript's and
+     * TypeScript's files, by their extensions.
+     */
+    include?: Pattern | Pattern[];
+    /**
+     * The modules that the plugin leaves alone, among those that `include`
+     * matches. Defaults to what's in `node_modules`.
+     */
+    exclude?: Pattern | Pattern[];
+}
+
+const INCLUDE = /\.[cm]?[jt]sx?$/;
+const EXCLUDE = /\/node_modules\//;
 
 /**
  * Inlines each function annotated with `@inline` into the functions that
  * forward to it, before Rolldown strips types and inlines constants. A
- * forwarding function passes its own parameters unchanged, followed by stable
- * identifiers, or by string literals that name methods to call.
+ * forwarding function passes its own parameters unchanged, followed by
+ * constant identifiers, or by string literals that name methods to call. The
+ * build fails on an annotated function that can't be inlined safely.
  */
-export function inlineFunctions(): Plugin {
+export function inlineFunctions(options: InlineFunctionsOptions = {}): Plugin {
     return {
         name: 'inline-functions',
         transform: {
-            filter: { id: /\.[cm]?[jt]sx?$/, code: /@inline/ },
-            handler(code, id, meta) {
-                return { code: inline(code, id, meta.magicString) };
+            filter: {
+                id: {
+                    include: options.include ?? INCLUDE,
+                    exclude: options.exclude ?? EXCLUDE
+                },
+                code: '@inline'
+            },
+            handler(code, id) {
+                try {
+                    return inline(code, id);
+                } catch (error) {
+                    if (error instanceof InlineError) {
+                        this.error(error.message, error.position);
+                    }
+                    throw error;
+                }
             }
         }
     };

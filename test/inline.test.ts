@@ -14,7 +14,7 @@ it('specializes a local function for each caller and leaves other text alone', (
 export function a(bytes, values) { write(bytes, values, Uint16Array); }
 export function b(bytes, values) { write(bytes, values, Float32Array); }`;
 
-    const output = inline(source, 'writers.ts').toString();
+    const output = inline(source, 'writers.ts').code;
     expect(output).toContain('new Uint16Array(bytes.buffer).set(values)');
     expect(output).toContain('new Float32Array(bytes.buffer).set(values)');
     expect(output).toContain('// ArrayType constructs the view');
@@ -27,7 +27,7 @@ it('preserves Unicode before the helper and inside the copied body', () => {
 function label(value, format) { return prefix + '音' + format(value); }
 function a(value) { return label(value, String); }`;
 
-    expect(inline(source, 'labels.ts').toString()).toBe(`const prefix = '𝄞';
+    expect(inline(source, 'labels.ts').code).toBe(`const prefix = '𝄞';
 
 function a(value) { return prefix + '音' + String(value); }`);
 });
@@ -44,7 +44,7 @@ class B {
     get(index) { return this.#read(index); }
 }`;
 
-    const output = inline(source, 'readers.ts').toString();
+    const output = inline(source, 'readers.ts').code;
     expect(output).toContain('get(index) { return index * SIZE; }');
     expect(output).toContain('get(index) { return this.#read(index); }');
 });
@@ -60,7 +60,7 @@ class Reader {
     word(position) { return this.#read(position, 'getUint16', WORD); }
 }`;
 
-    const output = inline(source, 'reader.ts').toString();
+    const output = inline(source, 'reader.ts').code;
     expect(output).toContain('this.view.getInt8(position) + this.other?.getInt8(position + BYTE)');
     expect(output).toContain(
         'this.view.getUint16(position) + this.other?.getUint16(position + WORD)'
@@ -74,12 +74,20 @@ it('keeps the method access separate from a numeric literal', () => {
 function format(method) { return 1[method](); }
 function a() { return format('toString'); }`;
 
-    expect(inline(source, 'numbers.ts').toString()).toContain('return 1 .toString();');
+    expect(inline(source, 'numbers.ts').code).toContain('return 1 .toString();');
+});
+
+it('reads a constant where a computed member used the parameter', () => {
+    const source = `
+/* @inline */
+function invoke(view, method) { return view[method](); }
+function a(view) { return invoke(view, METHOD); }`;
+
+    expect(inline(source, 'reader.ts').code).toContain('return view[METHOD]();');
 });
 
 it.each([
     ['view[method]()', "'not-a-name'", /Invalid @inline method name/],
-    ['view[method]()', 'METHOD', /Unsupported use/],
     ['view[method]', "'read'", /Unsupported use/],
     ['method(view)', "'read'", /Unsupported use/],
     ['view[method](method)', "'read'", /Unsupported use/]
@@ -101,7 +109,7 @@ class Writer {
     word(value) { this.#put(value, storeWord, WORD); }
 }`;
 
-    const output = inline(source, 'writer.ts').toString();
+    const output = inline(source, 'writer.ts').code;
     expect(output).toContain('byte(value) { storeByte(value); this.position += BYTE; }');
     expect(output).toContain('word(value) { storeWord(value); this.position += WORD; }');
     expect(output).not.toContain('#put');
@@ -126,4 +134,14 @@ it.each([
 ] as const)('rejects an unsafe use of the helper in %s', (body, error) => {
     const source = `${WRITER} function a(bytes, values) { ${body}; }`;
     expect(() => inline(source, 'writers.ts')).toThrow(error);
+});
+
+it('takes a line comment as the marker, and removes it with the function', () => {
+    const source = `// @inline
+function scale(value, size) { return value * size; }
+export function scaled(value) { return scale(value, SIZE); }`;
+
+    expect(inline(source, 'scales.js').code.trim()).toBe(
+        'export function scaled(value) { return value * SIZE; }'
+    );
 });
