@@ -150,7 +150,7 @@ export function scaled(value) { return scale(value, SIZE); }`;
     );
 });
 
-it('preserves a directive before reading an argument at the call', () => {
+it('preserves a directive before capturing an argument', () => {
     const source = `
 /* @inline */ function read(value) {
     "use strict"
@@ -159,9 +159,7 @@ it('preserves a directive before reading an argument at the call', () => {
 function wrapper() { return read(LATE); }
 init();
 const LATE = 123;`;
-    expect(inline(source, 'late.cjs').code).toContain(
-        '"use strict"; LATE;\n    return () => LATE;'
-    );
+    expect(inline(source, 'late.cjs').code).toContain('"use strict"; const value = LATE;');
 });
 
 it.each(['enum LATE { A }', 'namespace LATE { export const a = 1; }'])(
@@ -171,19 +169,27 @@ it.each(['enum LATE { A }', 'namespace LATE { export const a = 1; }'])(
 /* @inline */ function read(value: unknown) { return () => value; }
 function wrapper() { return read(LATE); }
 ${declaration}`;
-        expect(inline(source, 'late.ts').code).toContain('{ LATE; return () => LATE; }');
+        expect(inline(source, 'late.ts').code).toContain('{ const value = LATE; return');
     }
 );
 
-it('reads an imported argument at the call, and by its own name in the body', () => {
+describe('an imported argument', () => {
     const source = `import { SIZE, storeWord } from './words.js';
 /* @inline */
 function put(bytes, value, store, size) { store(bytes, value); return size; }
 export function word(bytes, value) { return put(bytes, value, storeWord, SIZE); }`;
 
-    expect(inline(source, 'words.js').code).toContain(
-        'word(bytes, value) { storeWord; SIZE; storeWord(bytes, value); return SIZE; }'
-    );
+    it('is read into a constant at the call', () => {
+        expect(inline(source, 'words.js').code).toContain(
+            'word(bytes, value) { const store = storeWord; const size = SIZE; store(bytes, value); return size; }'
+        );
+    });
+
+    it('is read where the body used the parameter where checkInitialized is false', () => {
+        expect(inline(source, 'words.js', { checkInitialized: false }).code).toContain(
+            'word(bytes, value) { storeWord(bytes, value); return SIZE; }'
+        );
+    });
 });
 
 describe("a private method's receiver check", () => {
@@ -213,7 +219,8 @@ class Reader {
         ['a field', 'return this.#count + width;'],
         ['a public property', 'return this.view[this.#size(position)];'],
         ['a call of a name', 'return Number(this.#size(position));'],
-        ['a try statement', 'try { return this.#size(position); } catch { return width; }']
+        ['a try statement', 'try { return this.#size(position); } catch { return width; }'],
+        ['an optional read', 'return this?.#size(position) ?? width;']
     ])('reads the brand where the body reads %s first', (_, body) => {
         const output = inline(READER.replace('BODY', body), 'reader.js').code;
         expect(output).toContain('word(position) { this.#inlineBrand; ');
@@ -224,7 +231,7 @@ class Reader {
         const source = `${READER.replace('BODY', 'return this.#size(position) * width;')}
 const WORD = Math.max(2);`;
         expect(inline(source, 'reader.js').code).toContain(
-            'word(position) { this.#inlineBrand; WORD; return this.#size(position) * WORD; }'
+            'word(position) { this.#inlineBrand; const width = WORD; return this.#size(position) * width; }'
         );
     });
 

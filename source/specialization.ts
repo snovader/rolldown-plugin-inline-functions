@@ -19,6 +19,18 @@ export interface Receiver {
     checks: Set<string>;
 }
 
+/** What the copies of a function depend on, beyond its body */
+export interface Context {
+    bindings: Bindings;
+    /**
+     * Whether a copy reads each argument that might be uninitialized into a
+     * constant at the call, as the call read it
+     */
+    checkInitialized: boolean;
+    /** For a private method, how its copies check their receiver */
+    receiver?: Receiver;
+}
+
 /** The copy of a body for one caller */
 export interface Copy {
     pieces: Piece[];
@@ -53,8 +65,7 @@ interface Use {
 export function template(
     code: string,
     { name, body, params }: Inlined,
-    bindings: Bindings,
-    receiver?: Receiver
+    { bindings, checkInitialized, receiver }: Context
 ): Expand {
     const identifiers = new Set<string>();
     const uses: Use[] = [];
@@ -75,6 +86,7 @@ export function template(
         }
     });
     const checked = receiver?.checks.has(leadingPrivateRead(body) ?? '');
+    const captured = checkInitialized ? bindings.eager : new Set<string>();
 
     return (fn, call, className) => {
         if (className && identifiers.has(className)) {
@@ -85,14 +97,17 @@ export function template(
         }
 
         const args = call.arguments;
-        const names = argumentNames(fn, params, args, identifiers, bindings);
-        const reads = argumentReads(fn, call, bindings.eager);
+        const names = argumentNames(fn, params, args, identifiers, {
+            reassignable: bindings.reassignable,
+            captured
+        });
+        const constants = argumentConstants(fn, call, params, captured);
         // The body's first read of a private method checks the receiver,
         // unless an argument's read comes first.
-        const branded = receiver != null && (reads.length > 0 || !checked);
+        const branded = receiver != null && (constants.length > 0 || !checked);
         const statements = branded
-            ? [brandRead(call, receiver.brand), ...reads]
-            : reads;
+            ? [brandRead(call, receiver.brand), ...constants]
+            : constants;
 
         const pieces: Piece[] = [];
         let position = body.start;
@@ -147,31 +162,31 @@ function brandRead(call: ESTree.CallExpression, brand: string): Piece {
 }
 
 /**
- * The statements that read each argument that might be uninitialized, in
- * order, as a call reads its arguments before it enters the function. The
- * body then reads the name itself where it used the parameter: a binding that
- * the read found initialized stays so. A statement that only reads a name
- * costs nothing in a bundle, as Rolldown drops it. The caller `fn`'s own
- * parameters are its arguments already.
+ * The statements that read each `captured` argument into a constant named as
+ * the parameter, in order, as a call reads its arguments before it enters the
+ * function. The body then reads the constant. A statement that only read the
+ * name wouldn't do: Rolldown drops one, as it takes the read for having no
+ * effect. The caller `fn`'s own parameters are its arguments already.
  */
-function argumentReads(
+function argumentConstants(
     fn: ESTree.Function,
     call: ESTree.CallExpression,
-    eager: Set<string>
+    params: string[],
+    captured: Set<string>
 ): Piece[] {
-    const reads: Piece[] = [];
+    const constants: Piece[] = [];
     const args = call.arguments;
     for (let index = fn.params.length; index < args.length; index++) {
         const arg = args[index];
-        if (arg.type === 'Identifier' && eager.has(arg.name)) {
-            reads.push({
-                text: ` ${arg.name};`,
+        if (arg.type === 'Identifier' && captured.has(arg.name)) {
+            constants.push({
+                text: ` const ${params[index]} = ${arg.name};`,
                 origin: arg.start,
                 verbatim: false
             });
         }
     }
-    return reads;
+    return constants;
 }
 
 /**
@@ -222,7 +237,9 @@ function leadingPrivateRead(body: ESTree.FunctionBody): string | undefined {
                 node = node.expressions[0];
                 break;
             case 'MemberExpression':
+                // `this?.#size` skips the read for a nullish receiver
                 if (
+                    !node.optional &&
                     node.object.type === 'ThisExpression' &&
                     node.property.type === 'PrivateIdentifier'
                 ) {
@@ -287,16 +304,21 @@ function methodAccess(member: ESTree.MemberExpression, name: string): string {
 }
 
 /**
- * What each argument puts in the copied body: its name, or the name of the
- * method that it passes. A passed identifier must resolve to the same binding
- * even in a nested function.
+ * What each argument puts in the copied body: its name, the name of the
+ * method that it passes, or the parameter's, where `argumentConstants()` reads
+ * the argument into a constant of that name. A passed identifier must resolve
+ * to the same binding even in a nested function, and even when a different
+ * parameter becomes a local constant.
  */
 function argumentNames(
     fn: ESTree.Function,
     params: string[],
     args: ESTree.Argument[],
     identifiers: Set<string>,
-    { reassignable }: Bindings
+    {
+        reassignable,
+        captured
+    }: { reassignable: Set<string>; captured: Set<string> }
 ): string[] {
     if (args.length !== params.length || fn.params.length > params.length) {
         throw new InlineError(
@@ -351,6 +373,6 @@ function argumentNames(
                 arg.start
             );
         }
-        return arg.name;
+        return captured.has(arg.name) ? params[index] : arg.name;
     });
 }

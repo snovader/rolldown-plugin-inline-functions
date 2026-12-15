@@ -404,6 +404,18 @@ export function run() { return apply(eval); }`;
         expect(() => inline(source, 'indirect.js')).toThrow(/eval/);
     });
 
+    it.each([
+        ['the body', 'with ({ SIZE: 42 }) return x;'],
+        ['a nested function', 'return (function () { with ({ SIZE: 42 }) return x; })();']
+    ])('rejects with in %s, whose object could take a replaced name', (_, body) => {
+        const source = `
+const SIZE = 2;
+/* @inline */ function helper(x) { ${body} }
+function fn() { return helper(SIZE); }
+module.exports.run = fn;`;
+        expect(() => inline(source, 'with.cjs')).toThrow(/helper cannot use with/);
+    });
+
     it('rejects direct eval that could name a removed declaration', () => {
         const source = `
 /* @inline */ function f() { return 1; }

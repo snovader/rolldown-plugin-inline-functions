@@ -147,15 +147,15 @@ them: the author does.
   and runs with the caller's `arguments`, and for a function, its `this`. Each
   difference from a call is either rejected or documented in the README: when
   adding to what's accepted, find what the copy does differently first.
-- A name that might be uninitialized when a caller runs is also read at the
-  call, as a statement of its own before the body, as the call read it. The body
-  still reads the name where it used the parameter, rather than a local
-  constant, since Rolldown drops a statement that only reads a name, but doesn't
-  fold a constant into its uses. `moduleBindings()`, of `declarations.ts`, lists
-  the declarations that are known to be ready, a function and a leading literal
-  constant, and takes every other, an import too, for uninitialized, so that a
-  kind of declaration that the plugin hasn't met is read at the call. A name
-  that the module doesn't declare isn't, which the README documents.
+- A name that might be uninitialized when a caller runs is the exception: the
+  copy reads it into a constant first, as the call read it. `moduleBindings()`,
+  of `declarations.ts`, lists the declarations that are known to be ready, a
+  function and a leading literal constant, and takes every other for
+  uninitialized, so that a kind of declaration that the plugin hasn't met is
+  read at the call. A name that the module doesn't declare isn't, which the
+  README documents. A statement that only reads the name wouldn't do: Rolldown
+  drops it, and the bundle loses the check. The option `checkInitialized: false`
+  leaves the constants out, with the differences that the README lists.
 - `inline()` returns the code with a source map that `source-map.ts` builds from
   the pieces of the result, each with the offset that it's from, rather than
   through a magic string, which maps inserted text to where it was inserted. A

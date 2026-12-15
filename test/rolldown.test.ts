@@ -13,6 +13,8 @@ const SCALES = fileURLToPath(new URL('fixtures/scales.ts', import.meta.url));
 const PLAIN = fileURLToPath(new URL('fixtures/plain.ts', import.meta.url));
 const USES_ARGUMENTS = fileURLToPath(new URL('fixtures/uses-arguments.ts', import.meta.url));
 const READER = fileURLToPath(new URL('fixtures/reader.ts', import.meta.url));
+const LATE = fileURLToPath(new URL('fixtures/late.ts', import.meta.url));
+const COUNTED = fileURLToPath(new URL('fixtures/counted.ts', import.meta.url));
 
 /** The bundle that rolldown builds from `input` with the plugin */
 async function bundle(input: string, options?: InlineFunctionsOptions): Promise<OutputChunk> {
@@ -75,6 +77,29 @@ it.each<[string, InlineFunctionsOptions]>([
 ])('inlines in a module that is %s', async (_, options) => {
     const { code } = await bundle(SCALES, options);
     expect(code).not.toContain('scaled');
+});
+
+it.each<[string, InlineFunctionsOptions, unknown]>([
+    ['throws at the call by default', {}, 'threw'],
+    ['is read where used where checkInitialized is false', { checkInitialized: false }, 123]
+])('an argument that is uninitialized at the call %s, in a bundle', async (_, options, result) => {
+    const { code } = await bundle(LATE, options);
+    expect(code).not.toContain('later(');
+
+    const { run } = (await load(code)) as { run: () => unknown };
+    expect(run()).toBe(result);
+});
+
+it.each<[string, InlineFunctionsOptions, number]>([
+    ['once by default', {}, 1],
+    ['at each use where checkInitialized is false', { checkInitialized: false }, 2]
+])("reads a CommonJS module's export %s, in a bundle", async (_, options, reads) => {
+    const { code } = await bundle(COUNTED, options);
+    expect(code).not.toContain('doubled(');
+
+    const counted = (await load(code)) as { twice: () => number; reads: () => number };
+    expect(counted.twice()).toBe(4);
+    expect(counted.reads()).toBe(reads);
 });
 
 /** A reader of the bundle that `options` build, through a proxy of one */

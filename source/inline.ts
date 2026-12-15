@@ -8,7 +8,7 @@ import {
 } from './declarations.ts';
 import { InlineError } from './errors.ts';
 import { assemble, type Edit, type SourceMap } from './source-map.ts';
-import { template, type Inlined, type Receiver } from './specialization.ts';
+import { template, type Context, type Inlined } from './specialization.ts';
 import { roleOf, walkOwn, walkValues, type Node } from './syntax.ts';
 
 /** A module's transformed code, and the map from it to the module's source */
@@ -19,6 +19,11 @@ export interface Transformed {
 
 /** How `inline()` expands a module's functions */
 export interface InlineOptions {
+    /**
+     * Whether a copy reads each argument that might be uninitialized into a
+     * constant at the call, as the call read it. Defaults to true.
+     */
+    checkInitialized?: boolean;
     /**
      * Whether a copy of a private method checks, as a call did, that its
      * receiver is an instance of the class. Defaults to true.
@@ -33,6 +38,7 @@ interface Module {
     /** The functions that `@inline` marks */
     marked: Set<ESTree.Function>;
     bindings: Bindings;
+    checkInitialized: boolean;
     checkReceiver: boolean;
 }
 
@@ -43,7 +49,7 @@ interface Module {
 export function inline(
     code: string,
     id: string,
-    { checkReceiver = true }: InlineOptions = {}
+    { checkInitialized = true, checkReceiver = true }: InlineOptions = {}
 ): Transformed {
     // The transform hook's AST lacks the comments that mark the functions.
     const { program, comments, errors } = parseSync(id, code);
@@ -65,6 +71,7 @@ export function inline(
         edits: [],
         marked: new Set(),
         bindings: moduleBindings(program),
+        checkInitialized,
         checkReceiver
     };
     const inlined: Array<[Scope, Declaration, number]> = [];
@@ -169,16 +176,15 @@ function expand(
     const inlined: Inlined = { name, body: fn.body, params };
     checkBody(inlined);
 
-    const receiver: Receiver | undefined =
-        module.checkReceiver && brand != null
-            ? { brand, checks: scope.receiverChecks! }
-            : undefined;
-    const expandInto = template(
-        module.code,
-        inlined,
-        module.bindings,
-        receiver
-    );
+    const context: Context = {
+        bindings: module.bindings,
+        checkInitialized: module.checkInitialized,
+        receiver:
+            module.checkReceiver && brand != null
+                ? { brand, checks: scope.receiverChecks! }
+                : undefined
+    };
+    const expandInto = template(module.code, inlined, context);
 
     const calls = new Set<Node>();
     let readsBrand = false;
@@ -246,10 +252,18 @@ function calleeOf(callee: Node): { name: string; node: Node } | undefined {
  * different template object.
  *
  * The scope's check for `eval`, of `checkReferences()`, covers a body too.
- * The check here comes first, to say that it's the function's own use.
+ * The check here comes first, to say that it's the function's own use. A
+ * `with` statement, in a script, could take a name that replaces a parameter
+ * for a property of its object.
  */
 function checkBody({ name, body }: Inlined): void {
     walkValues(body, (node, parent, key, grandparent) => {
+        if (node.type === 'WithStatement') {
+            throw new InlineError(
+                `@inline function ${name} cannot use with`,
+                node.start
+            );
+        }
         if (node.type === 'TaggedTemplateExpression') {
             throw new InlineError(
                 `@inline function ${name} cannot copy a tagged template`,

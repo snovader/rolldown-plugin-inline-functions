@@ -429,7 +429,7 @@ ${declaration}
 export function run() { return typeof result(); }`,
             [['run']]
         );
-        expect(code).toContain('{ LATE; return () => LATE; }');
+        expect(code).toContain('const n = LATE;');
     });
 
     it("leaves a caller's own parameter of the same name as it is", async () => {
@@ -443,7 +443,7 @@ const LATE = 123, OTHER = [];
 export function run() { return result(); }`,
             [['run']]
         );
-        expect(code).toContain('fn(LATE) { OTHER; return () => [LATE, OTHER]; }');
+        expect(code).toContain('fn(LATE) { const n = OTHER;');
     });
 });
 
@@ -542,4 +542,20 @@ export function run() { return [early(2), scale()(2)]; }`
     const expected = ['ReferenceError', 6];
     expect(await runFiles(files, 'factors.js', false)).toStrictEqual(expected);
     expect(await runFiles(files, 'factors.js', true)).toStrictEqual(expected);
+});
+
+it('checks the receiver where the copy reads a private method only if this is not nullish', async () => {
+    const code = await expectSameBehavior(
+        `
+class C {
+    #size() { return 1; }
+    /* @inline */ #read() { return this?.#size() ?? 42; }
+    read() { return this.#read(); }
+}
+export function own() { return new C().read(); }
+export function nullish() { return C.prototype.read.call(null); }
+export function borrowed() { return C.prototype.read.call({}); }`,
+        [['own'], ['nullish'], ['borrowed']]
+    );
+    expect(code).toContain('this.#inlineBrand;');
 });

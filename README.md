@@ -98,17 +98,14 @@ The caller's body is one call to the marked function.
 - The caller returns the call. It may call the marked function as a statement if
   the function returns no value.
 
-Pass names whose values don't change. A copy reads a name wherever the function
-used its parameter. The plugin rejects a name that the module declares with
-`let` or `var`, but it can't see how another module declares what it exports.
-
-A name might still be uninitialized when the caller runs: an import, in an
-import cycle, or a name that the module declares after code that runs. The copy
-reads such a name first too, as a statement of its own, so that it throws where
-the call did, even if only a closure uses the value. Functions are always ready,
-and so are constants that the module sets to literals before any of its other
-code. Rolldown leaves the statement out of the bundle, as it does any statement
-that only reads a name.
+Pass names whose values don't change. A copy can read a name wherever the
+function used its parameter. If a name might still be uninitialized when the
+caller runs, the copy reads it into a local constant first: an import, which an
+import cycle can leave uninitialized, or a name that the module declares after
+code that runs. That keeps the original timing of the read, even if only a
+closure uses the value. Functions are always ready, and so are constants that
+the module sets to literals before any of its other code. The option
+`checkInitialized: false` leaves the constants out.
 
 A name that the module doesn't declare, such as a global, is read only where the
 function used its parameter. If no such global exists, the call throws
@@ -128,14 +125,14 @@ one empty private method, which each copy reads first. The option
 
 The build fails with the module and the position of the unsafe use.
 
-| What                 | Rejected when                                                                                                                                                                                                              |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The marked function  | It's exported, an arrow function, static, async or a generator. A parameter has a default, a pattern or `...`. It forwards to another marked function.                                                                     |
-| Its body             | It uses `arguments` or `new.target`, calls itself, or uses `this` in a module function. A nested function's own `this` and `arguments` are fine. A tagged template would get a different template object in each copy.     |
-| A replaced parameter | The body assigns to it, even through a TypeScript assertion, declares it again, or uses it as `{ size }` or a JSX tag. A method name is used for anything but the method of a call.                                        |
-| An argument          | It isn't an identifier or a string literal. Its name is declared with `let` or `var` in the module, names a parameter or occurs in the body. A caller's own parameters are reordered, renamed or left out.                 |
-| A caller             | It drops a return value. A class's name could capture a name in the copied function. A method calls a module function in a script or CommonJS file, where the function might run in sloppy mode.                           |
-| Any other reference  | The function is passed as a value, exported, used as a JSX tag, or called outside a whole forwarding body. Its name is declared again. A private method is called from a static method or on a receiver other than `this`. |
+| What                 | Rejected when                                                                                                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The marked function  | It's exported, an arrow function, static, async or a generator. A parameter has a default, a pattern or `...`. It forwards to another marked function.                                                                         |
+| Its body             | It uses `arguments`, `new.target` or `with`, calls itself, or uses `this` in a module function. A nested function's own `this` and `arguments` are fine. A tagged template would get a different template object in each copy. |
+| A replaced parameter | The body assigns to it, even through a TypeScript assertion, declares it again, or uses it as `{ size }` or a JSX tag. A method name is used for anything but the method of a call.                                            |
+| An argument          | It isn't an identifier or a string literal. Its name is declared with `let` or `var` in the module, names a parameter or occurs in the body. A caller's own parameters are reordered, renamed or left out.                     |
+| A caller             | It drops a return value. A class's name could capture a name in the copied function. A method calls a module function in a script or CommonJS file, where the function might run in sloppy mode.                               |
+| Any other reference  | The function is passed as a value, exported, used as a JSX tag, or called outside a whole forwarding body. Its name is declared again. A private method is called from a static method or on a receiver other than `this`.     |
 
 The plugin also rejects uses of `eval` in the scope of a marked declaration.
 Evaluated code could still refer to the removed name. Passing `eval` as an
@@ -169,17 +166,29 @@ inlineFunctions({
 });
 ```
 
-| Option          | Default                                   | Meaning                                                              |
-| --------------- | ----------------------------------------- | -------------------------------------------------------------------- |
-| `include`       | `.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, ... | The modules that the plugin reads                                    |
-| `exclude`       | What's in `node_modules`                  | The modules that it leaves alone, among the included                 |
-| `checkReceiver` | `true`                                    | Whether a copy of a private method checks that `this` is an instance |
+| Option             | Default                                   | Meaning                                                                      |
+| ------------------ | ----------------------------------------- | ---------------------------------------------------------------------------- |
+| `include`          | `.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, ... | The modules that the plugin reads                                            |
+| `exclude`          | What's in `node_modules`                  | The modules that it leaves alone, among the included                         |
+| `checkInitialized` | `true`                                    | Whether a copy reads an argument that might be uninitialized into a constant |
+| `checkReceiver`    | `true`                                    | Whether a copy of a private method checks that `this` is an instance         |
 
 `include` and `exclude` each take a glob pattern, a regular expression, or an
 array of them, as Rolldown's
 [hook filters](https://rolldown.rs/apis/plugin-api/hook-filters) do. A regular
 expression is tested against a module's id with forward slashes. The plugin
 parses only the modules that contain `@inline`.
+
+With `checkInitialized: false`, a copy reads every argument where its body used
+the parameter, as it reads a global. Rolldown's `inlineConst` can then put an
+imported constant's value at each use, where it leaves a local constant in
+place. The copy then differs from the call in three ways:
+
+- If the name is still uninitialized at the call, as in an import cycle, the
+  copy throws `ReferenceError` only when it reaches a use, or not at all.
+- Each use reads the name again. Rolldown reads an import from a CommonJS module
+  as a property of its exports, which can run a getter at each use.
+- A binding that another module changes gives its value at the use.
 
 With `checkReceiver: false`, a copy runs for any `this`, as code written in a
 public method would. A proxy of an instance then reaches the body, and fails
