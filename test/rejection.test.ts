@@ -1,3 +1,4 @@
+import { Script } from 'node:vm';
 import { describe, expect, it } from 'hypotes';
 import { InlineError } from '#source/errors';
 import { inline } from '#source/inline';
@@ -154,12 +155,14 @@ module.exports.scaled = scaled;`;
         ['static']
     ])('is rejected as %s, a reserved word in strict code that the body holds', name => {
         const source = `
-const ${name} = Math.max(2, 1);
+function ${name}() { return 2; }
 /* @inline */
-function scale(size) { return function () { 'use strict'; return size + 3; }; }
+function scale(size) { return function () { 'use strict'; return size(); }; }
 function scaled() { return scale(${name}); }
 module.exports.scaled = scaled;`;
 
+        // A script binds the name, so only its use in strict code fails
+        expect(() => new Script(source)).not.toThrow();
         expect(() => inline(source, 'scales.cjs')).toThrow(`An @inline argument cannot be ${name}`);
     });
 
