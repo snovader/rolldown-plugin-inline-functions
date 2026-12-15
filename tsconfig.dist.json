@@ -1,0 +1,11 @@
+{
+    // The declarations of the published module, which rolldown bundles, and
+    // which the exports of package.json's publishConfig name. The dist preset
+    // writes them from source/ to dist/, and stays last, so that no preset
+    // after it sets noEmit again.
+    "extends": [
+        "./tsconfig.json",
+        "@snovader/tsconfig/dist"
+    ],
+    "include": ["source"]
+}

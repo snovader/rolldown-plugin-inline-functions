@@ -1,0 +1,265 @@
+# Code and design guidelines
+
+These repository guidelines apply when designing, implementing, reviewing, and
+refactoring code. Use judgment about tradeoffs; existing code is evidence of
+intent, not a requirement to preserve every detail.
+
+## Responsibilities and architecture
+
+- Give each function, class, and module a clear scope of responsibility. For
+  example, `index.ts` is the Rolldown plugin, `inline.ts` finds the annotated
+  functions of a module and expands each into its callers, `declarations.ts`
+  groups the functions and methods that can call one another, and
+  `specialization.ts` copies a function's body for one caller's arguments.
+- Search for existing implementations and related abstractions before adding
+  code. Always consider reusability and where behavior belongs. Keep a helper
+  local when its responsibility is local; share it when it has a coherent role
+  across callers.
+- Use classes for encapsulated state, identity, lifecycle, or meaningful
+  behavior. Use functions for stateless operations. Caches can own mutable state
+  when that is part of their purpose.
+- Introduce interfaces at meaningful boundaries or useful substitution points.
+  Inject dependencies directly through constructors or callbacks. A hypothetical
+  future implementation alone needs stronger justification.
+- A stable domain-facing API can justify a thin delegating wrapper, provided its
+  purpose is clear. Do not remove such a wrapper merely because it delegates.
+- Respect package exports. Keep dependencies consistent with the responsibility
+  of the package and consider their runtime costs.
+
+## Functions and readability
+
+- Prefer small, focused functions with intentional names. A single caller does
+  not prevent extraction: naming a meaningful operation or clarifying its scope
+  is sufficient. Avoid arbitrary function-length limits.
+- Use whitespace deliberately to separate logical sections within a function,
+  such as preparation, computation, side effects, and the result. Keep closely
+  related statements together.
+- Avoid chained calls with large inline function bodies. Extract substantial
+  callbacks into named functions or methods so the overall operation stays easy
+  to follow.
+- Review adjacent multiline calls and deeply nested expressions for readability.
+  Use blank lines between distinct steps and meaningful intermediate variables
+  where they clarify the sequence. Preserve efficient execution when
+  restructuring expressions; readability does not require extra copies or
+  traversals.
+- Use domain terminology consistently. Comments should explain non-obvious
+  constraints, algorithms, units, external behavior, or implementation
+  tradeoffs. Document public contracts where callers need that information.
+
+## Idioms
+
+The shared lint configuration allows each of these, so that the code says what
+it means rather than what a rule asks for. The linter doesn't choose between
+them: the author does.
+
+- Check a nullable string, number or boolean by its truthiness, as `if (value)`,
+  rather than by `!== undefined` or `=== true`. Do so only where '' and 0 are to
+  be treated as missing too, or can't occur. Otherwise compare.
+- Check for a missing value with `== null` or `!= null`, which match both null
+  and undefined. Compare strictly only where the two mean different things.
+- Write a default for a nullable value as `a ?? b`. Use `a || b` only where ''
+  or 0 is meant to be replaced too, and then say so.
+- Sort or reverse a copy that the function owns in place, with `.sort()` or
+  `.reverse()`. `toSorted()` and `toReversed()` are for an array that's someone
+  else's.
+- Give a regular expression a `u` flag only where the pattern needs one: to
+  match by code point beyond the Basic Multilingual Plane, or for `\p{…}`.
+- Index an array where the index is known to be in range, as
+  `lines[lines.length - 1]`. Use `.at()` where it may not be, and handle the
+  undefined.
+- Fix what the linter reports rather than suppressing it. Where the rewrite that
+  a rule asks for reads worse, keep the code, with a disable directive that
+  gives the reason. A directive that no longer suppresses anything is itself an
+  error.
+
+## Encapsulation and API design
+
+- Prefer private fields and method-style accessors, especially when access
+  performs computation, validation, caching, or other logic. This preference can
+  evolve when language features offer a compelling improvement.
+- Use `readonly` on class fields that aren't reassigned, and in the types of
+  exported constants, which importers share. Leave it off interface and type
+  members, parameters, return types, and a class field's type:
+  `snovader/no-readonly-types` reports it there. A readonly array spreads to
+  every function that the value is passed to, and a member's modifier enforces
+  nothing when a value is assigned. Take a library's readonly type by reference,
+  or copy the value at the boundary.
+- Make construction and conversion intentional, using named factories or
+  conversion methods where they clarify semantics.
+- Make call sites understandable. Use options objects for related configuration.
+- Use types to express contracts, including identifiers, units, and supported
+  representations where useful. Follow the existing explicit return types and
+  type-only imports at API boundaries.
+- Decide failure behavior explicitly for each API. Consider possible inputs, who
+  calls it, and how its output will be consumed before choosing exceptions,
+  missing values, non-finite results, or fallbacks. Document and test that
+  choice.
+- Validate external data at appropriate boundaries and establish internal
+  invariants deliberately. Avoid silently replacing invalid results with
+  plausible values unless that is the intended contract.
+- Don't recheck at runtime what documented usage or the types already guarantee.
+  Enforce correctness at the boundary that owns it, such as the API's contract.
+
+## The transformation
+
+- The plugin inlines only what its user annotates, and only whole forwarding
+  functions: a caller whose body is one call of the annotated function, which
+  passes its own parameters unchanged, then identifiers or string literals that
+  name methods. It doesn't choose what to inline, substitute arbitrary
+  expressions, inline across modules, or inline part of a body. The restriction
+  is what makes the result predictable and checkable, so widening it needs
+  strong justification.
+- If the plugin can't safely do what an annotation asks for, the build fails,
+  with an error that names the function or parameter and what was expected. It
+  never leaves an annotated function in place silently, and never emits code
+  whose behavior differs from the source's.
+- The function that an annotation marks, and every reference to it, is gone from
+  the output. A reference that wasn't expanded is an error, since a private name
+  would no longer parse, and an ordinary one could resolve to a global.
+- Edit the module's text through the magic string that Rolldown passes to the
+  transform hook, so that what the plugin leaves alone keeps its positions.
+- The plugin parses a module itself, with `parseSync` of `rolldown/utils`, since
+  the AST that Rolldown passes to the transform hook has no comments. It reads
+  TypeScript's syntax before Rolldown strips it, as a function's `void` return
+  type says that a caller may call it as a statement.
+
+## Refactoring and language evolution
+
+- Before undertaking a broader refactor discovered during a task, propose it to
+  the user. Show concrete evidence of the problem, the proposed design, affected
+  scope, benefits, and costs. Wait for a decision before implementing that
+  broader change. Routine local structuring within the agreed task can proceed.
+- Consider current language and platform capabilities. A built-in may replace
+  custom code or a dependency when supported by the project's target runtimes
+  and compatible with the required behavior. Preserve the intent of the design
+  while evaluating better ways to express it.
+
+## Tests
+
+- Test what a caller can observe: the code that a module is transformed to, the
+  error that an unsafe use raises, and what a built bundle does when it runs. Do
+  not assert private state or which code path ran.
+- Write tests with hypotes, which has Vitest's `describe`, `it` and `expect` on
+  Node's test runner. Compare objects and arrays with `toStrictEqual`.
+- Import the plugin by the name that the package exports it under,
+  `rolldown-plugin-inline-functions`, which `yarn test:dist` runs on the bundle,
+  as `test/rolldown.test.ts` does for a build of `test/fixtures/scales.ts`.
+  Import what the package doesn't export by its private path, as
+  `test/inline.test.ts` imports `#source/inline`.
+- For each kind of use that the plugin rejects, test that it raises its error. A
+  use that it accepts wrongly changes what a build does without a word, so a
+  rejection is as much a part of the contract as an expansion.
+- Prefer a test that runs the transformed code and compares what it does with
+  the source's, over one that only reads the transformed text. Prefer property
+  tests, with `it.prop` of `hypotes/fast-check`, where the inputs can be
+  generated, and check that a property test fails against code that loses the
+  property.
+- Use meaningful test names and keep grouping shallow. Add `describe` blocks
+  when they organize related behavior, rather than repeating the file's
+  identity.
+
+## Package and runtime
+
+- The package supports the versions of Node that `engines` names. Use a built-in
+  only when every one of them has it. `engines` starts at 24.13.1, the oldest
+  version that hypotes runs on, so that CI tests the oldest version it names.
+- Node runs the TypeScript source as it is, by stripping its types, so use only
+  erasable syntax, and import relative modules with their `.ts` extensions.
+- The tests run with
+  `node --no-strip-types --import @snovader/node-hooks/register`, whose hook
+  strips the types with oxc, and with `--enable-source-maps`, so that a stack
+  trace points at the TypeScript lines. Import a module in a parent directory by
+  a private path of package.json's `imports`, as `#source/inline`, rather than
+  by `../`, and the entry point by its name, `rolldown-plugin-inline-functions`.
+  oxlint checks each of these.
+- Name TypeScript and JavaScript files and their folders in kebab-case, whatever
+  they export. oxlint checks the files' names.
+- `yarn build` bundles the entry point into `dist/` with rolldown, and tsc
+  writes the declarations, through `tsconfig.dist.json`, which lists the dist
+  preset of `@snovader/tsconfig` last, as a preset after it would set `noEmit`
+  again. In this repository, the package's export names the source, or the
+  bundle with the `inline-functions-dist` condition, which `yarn test:dist` runs
+  the tests on; the published package's, in `publishConfig`, names the bundle.
+- The package's name is `rolldown-plugin-inline-functions`, after Rolldown's
+  convention for its plugins. `rolldown-plugin-inline` is another author's
+  package, which imports files as strings. The plugin's function is
+  `inlineFunctions()`, and its name in a build is `inline-functions`.
+- rolldown is the package's one dependency, and a peer, since the plugin runs in
+  its user's build: it takes the parser, the visitor and the magic string from
+  rolldown, rather than from `oxc-parser` and `magic-string`. Adding a
+  dependency needs strong justification.
+
+## Documentation
+
+- `README.md` is for the package's users, and is published with it. It says what
+  the plugin does and when to use it, how to start, which functions it inlines,
+  and what it rejects. This file is for those who change the package. Keep each
+  fact in one of them.
+- Lead with the common case. Give steps in the order that a reader takes them.
+  Name the file that a sample goes in, and show a build's output where it tells
+  the reader that the step worked.
+- Say why, not only what. Don't retell the source: describe what a user writes
+  and what the build emits.
+- Write short sentences, one idea in each. Use numbered steps for a procedure,
+  and a table for what a reader looks up. Leave out emoji, praise of the
+  package, and sections that say nothing a reader needs.
+- State only what was checked. Run every sample and command before committing
+  it, on the built package. Say in the pull request what was run, and what
+  wasn't.
+- A change to what the plugin accepts, rejects or exports changes the README in
+  the same change.
+- Don't add other documentation files, such as a changelog or a contributing
+  guide, unless asked to.
+- oxfmt wraps Markdown's prose at 80 columns and aligns its tables, but leaves
+  fenced code as it's written, so format a sample in a fence by hand, as oxfmt
+  formats the code's own files.
+
+## Formatting
+
+- Follow the formatter and compiler configurations. oxfmt sets four-space
+  indentation, single quotes, semicolons, no trailing commas, and contextual
+  line widths. Markdown wraps its prose at 80 columns, and indents a list's
+  content by two spaces. Intentional whitespace and readable structure still
+  require judgment after automatic formatting.
+- The configurations extend the shared ones of `@snovader/tsconfig` and
+  `@snovader/oxc-config`, from the repository `snovader/tooling`. This
+  repository's own files keep only what's particular to it: the paths that the
+  tools ignore, the name that the package imports itself by, and in
+  `oxlint.config.ts`, the shared rules for tests on hypotes, and the imports
+  that it restricts, of parent directories and of the entry point by its private
+  path. Each has its comment. Change a setting that suits any project in the
+  shared package instead.
+- `@snovader/oxc-config` loads only on Node 26 or later, so the format and lint
+  checks need Node 26, while the tests run on each version that `engines` names.
+
+## Repository commands
+
+- Run the checks from the repository's root: `yarn format:check`,
+  `yarn lint:check`, `yarn typecheck`, `yarn test`, and `yarn test:dist`, which
+  builds the package and runs the tests on the bundle.
+  `.github/workflows/ci.yml` runs the same checks in CI.
+- `yarn typecheck` checks the types with `tsrs --fast`, a Rust port of
+  TypeScript 7 in beta, and oxlint runs its type-aware rules through tsrs's
+  `tsrs-lint`. Its docs say that `--fast` can add or remove diagnostics in a few
+  cases of check order and recursive types. `yarn build` stays on tsc, which
+  writes the declarations that the package publishes.
+- Yarn installs a version of a package only a day after it's published.
+  `.yarnrc.yml` exempts `hypotes` and `@snovader/*`, the owner's own packages,
+  with `npmPreapprovedPackages`, so that a new version of one installs on the
+  day it's published.
+
+### Releasing
+
+- A release on GitHub publishes the package. Set `version` in `package.json` in
+  a pull request, then publish a release whose tag names it, as `v1.2.3`.
+  `.github/workflows/release.yml` checks that the tag names the version, runs
+  `ci.yml` on the tag, and publishes with `yarn npm publish`, through npm's
+  trusted publishing, with provenance. The job runs in the `npm` environment,
+  which waits for the owner's approval. A release marked as a pre-release goes
+  under npm's `next` tag, and others under `latest`. The repository's rules keep
+  `v*` tags from being moved or deleted, so a release that went wrong takes a
+  new version.
+- Pack and publish only with Yarn, which replaces the exports and the bin with
+  those of `publishConfig`. npm keeps the source's, which the package leaves
+  out, so `prepack` fails under any other package manager, through the
+  `require-yarn` command of `@snovader/pack`.

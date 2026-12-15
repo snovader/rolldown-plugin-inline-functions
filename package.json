@@ -1,0 +1,81 @@
+{
+  "name": "rolldown-plugin-inline-functions",
+  "version": "0.1.0",
+  "description": "A Rolldown plugin that inlines annotated functions into the functions that forward to them.",
+  "keywords": [
+    "inline",
+    "performance",
+    "rolldown",
+    "rolldown-plugin",
+    "specialization"
+  ],
+  "license": "MIT",
+  "author": "snovader",
+  "homepage": "https://github.com/snovader/rolldown-plugin-inline-functions#readme",
+  "bugs": {
+    "url": "https://github.com/snovader/rolldown-plugin-inline-functions/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/snovader/rolldown-plugin-inline-functions.git"
+  },
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.13.1"
+  },
+  "exports": {
+    ".": {
+      "inline-functions-dist": "./dist/index.js",
+      "default": "./source/index.ts"
+    }
+  },
+  "imports": {
+    "#source/*": "./source/*.ts",
+    "#test/*": "./test/*.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "imports": {
+      "#source/*": {
+        "types": "./dist/*.d.ts"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rolldown -c && tsc -p tsconfig.dist.json",
+    "format:check": "oxfmt --check",
+    "format:write": "oxfmt",
+    "lint:check": "oxlint",
+    "lint:write": "oxlint --fix",
+    "prepack": "require-yarn && yarn build",
+    "test": "node --no-strip-types --import @snovader/node-hooks/register --enable-source-maps --test 'test/**/*.test.ts'",
+    "test:dist": "yarn build && NODE_OPTIONS=--conditions=inline-functions-dist yarn test",
+    "test:watch": "node --no-strip-types --import @snovader/node-hooks/register --enable-source-maps --test --watch 'test/**/*.test.ts'",
+    "typecheck": "tsrs -p . --fast"
+  },
+  "peerDependencies": {
+    "rolldown": "^1.5.0"
+  },
+  "devDependencies": {
+    "@snovader/node-hooks": "^0.4.0",
+    "@snovader/oxc-config": "^0.6.0",
+    "@snovader/pack": "^0.1.0",
+    "@snovader/tsconfig": "^0.2.0",
+    "@types/node": "^26.6.12",
+    "fast-check": "^4.11.0",
+    "hypotes": "^0.3.1",
+    "oxfmt": "^0.82.0",
+    "oxlint": "^1.97.0",
+    "rolldown": "^1.5.0",
+    "tsrs": "^7.1.0-rc.3",
+    "typescript": "^7.0.2"
+  }
+}
