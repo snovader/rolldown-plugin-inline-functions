@@ -310,7 +310,7 @@ export function scaled(value: number): void { scale(value, SIZE); }`;
 function scale(value, size) { return value * size; }
 export const SIZE = 4;`;
 
-        expect(inline(source, 'scales.js').code.trim()).toBe('export const SIZE = 4;');
+        expect(inline(source, 'scales.js').code.trim()).toBe(';\nexport const SIZE = 4;');
     });
 });
 
@@ -329,4 +329,116 @@ it('reports where in the module an unsafe use is', () => {
 
 it("reports a module that doesn't parse", () => {
     expect(() => inline('/* @inline */ function (', 'scales.js')).toThrow(InlineError);
+});
+
+describe('references that a copy cannot preserve', () => {
+    it.each(['fn! = () => 10', '(fn! as any)++', '[fn!] = []'])(
+        'rejects a write through a TypeScript assertion in %s',
+        write => {
+            const source = `
+function original() { return 42; }
+/* @inline */ function replace(fn: () => number) { ${write}; }
+function replaceLocal() { replace(original); }
+export function run() { replaceLocal(); return original(); }`;
+            expect(() => inline(source, 'replace.ts')).toThrow(
+                /Unsupported use of @inline parameter fn/
+            );
+        }
+    );
+
+    it.each(['<Component />', '<Component.Item />'])(
+        'rejects a parameter as the tag in %s',
+        tag => {
+            const source = `
+function A() { return 'A'; }
+/* @inline */ function render(Component) { return ${tag}; }
+export function run() { return render(A); }`;
+            expect(() => inline(source, 'render.tsx')).toThrow(
+                /Unsupported use of @inline parameter Component/
+            );
+        }
+    );
+
+    it('rejects a JSX tag that would lose its declaration', () => {
+        const source = `
+/* @inline */ function Component() { return 'A'; }
+export function run() { return <Component />; }`;
+        expect(() => inline(source, 'render.jsx')).toThrow(
+            /Unsupported reference to @inline function Component/
+        );
+    });
+
+    it('rejects new.target in a private method copied into a constructor', () => {
+        const source = `
+class C {
+    /* @inline */ #init() { this.created = new.target !== undefined; }
+    constructor() { this.#init(); }
+}`;
+        expect(() => inline(source, 'init.js')).toThrow(/#init cannot use new\.target/);
+    });
+
+    it("rejects a free name that would read the class's inner binding", () => {
+        const source = `
+class C { static method() { return fn(); } }
+/* @inline */ function fn() { return C.v; }
+const before = C;
+C = { v: 3 };
+export function run() { return before.method(); }`;
+        expect(() => inline(source, 'capture.js')).toThrow(/fn.*class name C/);
+    });
+
+    it('rejects a tagged template whose copies would each get a template object', () => {
+        const source = `
+const tag = strings => strings;
+/* @inline */ function shared() { return tag\`hello\`; }
+function a() { return shared(); }
+function b() { return shared(); }
+export function run() { return a() === b(); }`;
+        expect(() => inline(source, 'template.js')).toThrow(/shared.*tagged template/);
+    });
+
+    it('rejects an argument that would turn indirect eval into direct eval', () => {
+        const source = `
+/* @inline */ function apply(f) { const localValue = 15; return f('typeof localValue'); }
+export function run() { return apply(eval); }`;
+        expect(() => inline(source, 'indirect.js')).toThrow(/eval/);
+    });
+
+    it('rejects direct eval that could name a removed declaration', () => {
+        const source = `
+/* @inline */ function f() { return 1; }
+export function run() { return eval('f()'); }`;
+        expect(() => inline(source, 'direct.js')).toThrow(/eval/);
+    });
+
+    it('rejects a module var declared in a block', () => {
+        const source = `
+if (true) { var N = 2; }
+function update() { N = 3; }
+/* @inline */ function scale(n) { update(); return n; }
+export function run() { return scale(N); }`;
+        expect(() => inline(source, 'block.js')).toThrow(/N is declared with let or var/);
+    });
+});
+
+it('rejects a name that an unused parameter could capture', () => {
+    const source = `
+init();
+const LATE = 123;
+const other = 1;
+/* @inline */ function read(other, n) { return n; }
+export function run() { return read(LATE, other); }`;
+    expect(() => inline(source, 'conflict.js')).toThrow(/Conflicting @inline name other/);
+});
+
+it('rejects eval in a class that could name a removed private method', () => {
+    const source = `
+class Reader {
+    /* @inline */ #read() { return 1; }
+    read() { return this.#read(); }
+    run(code) { return eval(code); }
+}`;
+    expect(() => inline(source, 'reader.js')).toThrow(
+        /eval could refer to removed @inline function #read/
+    );
 });

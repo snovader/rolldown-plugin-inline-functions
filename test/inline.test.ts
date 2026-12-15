@@ -28,7 +28,7 @@ function label(value, format) { return prefix + '音' + format(value); }
 function a(value) { return label(value, String); }`;
 
     expect(inline(source, 'labels.ts').code).toBe(`const prefix = '𝄞';
-
+;
 function a(value) { return prefix + '音' + String(value); }`);
 });
 
@@ -45,7 +45,7 @@ class B {
 }`;
 
     const output = inline(source, 'readers.ts').code;
-    expect(output).toContain('get(index) { return index * SIZE; }');
+    expect(output).toContain('get(index) { this.#inlineBrand; return index * SIZE; }');
     expect(output).toContain('get(index) { return this.#read(index); }');
 });
 
@@ -110,8 +110,12 @@ class Writer {
 }`;
 
     const output = inline(source, 'writer.ts').code;
-    expect(output).toContain('byte(value) { storeByte(value); this.position += BYTE; }');
-    expect(output).toContain('word(value) { storeWord(value); this.position += WORD; }');
+    expect(output).toContain(
+        'byte(value) { this.#inlineBrand; storeByte(value); this.position += BYTE; }'
+    );
+    expect(output).toContain(
+        'word(value) { this.#inlineBrand; storeWord(value); this.position += WORD; }'
+    );
     expect(output).not.toContain('#put');
 });
 
@@ -142,6 +146,29 @@ function scale(value, size) { return value * size; }
 export function scaled(value) { return scale(value, SIZE); }`;
 
     expect(inline(source, 'scales.js').code.trim()).toBe(
-        'export function scaled(value) { return value * SIZE; }'
+        ';\nexport function scaled(value) { return value * SIZE; }'
     );
 });
+
+it('preserves a directive before capturing an argument', () => {
+    const source = `
+/* @inline */ function read(value) {
+    "use strict"
+    return () => value;
+}
+function wrapper() { return read(LATE); }
+init();
+const LATE = 123;`;
+    expect(inline(source, 'late.cjs').code).toContain('"use strict"; const value = LATE;');
+});
+
+it.each(['enum LATE { A }', 'namespace LATE { export const a = 1; }'])(
+    'reads at the call a name that %s declares',
+    declaration => {
+        const source = `
+/* @inline */ function read(value: unknown) { return () => value; }
+function wrapper() { return read(LATE); }
+${declaration}`;
+        expect(inline(source, 'late.ts').code).toContain('{ const value = LATE; return');
+    }
+);

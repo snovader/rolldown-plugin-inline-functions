@@ -72,18 +72,39 @@ const VALUE_NODES = new Set([
 ]);
 
 /** Whether a node is a type, which names no value, and which Rolldown strips */
-function isType(node: Node): boolean {
+export function isType(node: Node): boolean {
     return node.type.startsWith('TS') && !VALUE_NODES.has(node.type);
 }
 
-/** Visits `node` and what's under it, apart from types. */
+/**
+ * Visits value expressions in their runtime positions. A TypeScript
+ * assertion can wrap a write just as it can wrap a read.
+ */
 export function walkValues(node: Node, visit: Visit): void {
-    walk(node, (child, parent, key, grandparent) => {
+    function value(
+        child: Node,
+        parent: Node | null,
+        key: string,
+        grandparent: Node | null
+    ): boolean | void {
         if (isType(child)) {
             return false;
         }
-        return visit(child, parent, key, grandparent);
-    });
+        switch (child.type) {
+            case 'ParenthesizedExpression':
+            case 'TSAsExpression':
+            case 'TSInstantiationExpression':
+            case 'TSNonNullExpression':
+            case 'TSSatisfiesExpression':
+            case 'TSTypeAssertion':
+                walk(child.expression, value, parent, key, grandparent);
+                return false;
+            default:
+                return visit(child, parent, key, grandparent);
+        }
+    }
+
+    walk(node, value);
 }
 
 /**
@@ -139,19 +160,12 @@ const READS: Record<string, string[] | undefined> = {
     LogicalExpression: ['left', 'right'],
     MemberExpression: ['object'],
     NewExpression: ['callee', 'arguments'],
-    ParenthesizedExpression: ['expression'],
     PropertyDefinition: ['value'],
     ReturnStatement: ['argument'],
     SequenceExpression: ['expressions'],
     SpreadElement: ['argument'],
     SwitchCase: ['test'],
     SwitchStatement: ['discriminant'],
-    TSAsExpression: ['expression'],
-    TSInstantiationExpression: ['expression'],
-    TSNonNullExpression: ['expression'],
-    TSSatisfiesExpression: ['expression'],
-    TSTypeAssertion: ['expression'],
-    TaggedTemplateExpression: ['tag'],
     TemplateLiteral: ['expressions'],
     ThrowStatement: ['argument'],
     UnaryExpression: ['argument'],
@@ -191,6 +205,14 @@ export function roleOf(
         return 'other';
     }
 
+    // A JSX tag or the root of a dotted tag can refer to a value. A
+    // substitution could turn a component into an intrinsic element.
+    if (parent.type === 'JSXMemberExpression') {
+        return key === 'object' ? 'other' : 'name';
+    }
+    if (parent.type === 'JSXAttribute' || parent.type === 'JSXNamespacedName') {
+        return 'name';
+    }
     if (parent.type === 'MemberExpression' && key === 'property') {
         return parent.computed ? 'read' : 'name';
     }

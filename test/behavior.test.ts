@@ -1,4 +1,4 @@
-import { expect, it } from 'hypotes';
+import { describe, expect, it } from 'hypotes';
 import { fc, it as property } from 'hypotes/fast-check';
 import { expectSameBehavior, type Call } from '#test/modules';
 
@@ -318,3 +318,136 @@ ${callers.join('\n')}`;
         expect(code).not.toContain('helper');
     }
 );
+
+it('keeps statements separate across a removed declaration', async () => {
+    await expectSameBehavior(
+        `
+let calls = 0
+function log() { calls++; return () => calls += 10 }
+log()
+/* @inline */ function f() { return calls }
+(log)()
+export function run() { return f() }`,
+        [['run']]
+    );
+});
+
+it('keeps a field separate from a computed method across a removed method', async () => {
+    await expectSameBehavior(
+        `
+class C {
+    n = 1
+    /* @inline */ #read() { return this.n }
+    ['read']() { return this.#read() }
+}
+export function run() { return new C().read() }`,
+        [['run']]
+    );
+});
+
+it('checks the receiver of a borrowed method before running any of the copy', async () => {
+    await expectSameBehavior(
+        `
+export const log = [];
+class C {
+    /* @inline */ #get() { log.push(1); return 42; }
+    get() { return this.#get(); }
+}
+export function run() { return C.prototype.get.call({}); }`,
+        [['run']]
+    );
+});
+
+it('checks the receiver of a getter called through a proxy', async () => {
+    await expectSameBehavior(
+        `
+class C {
+    /* @inline */ #read() { return 2; }
+    get x() { return this.#read(); }
+}
+export function run() { return new Proxy(new C(), {}).x; }`,
+        [['run']]
+    );
+});
+
+it('reads an uninitialized constant at the call even when only a closure needs it', async () => {
+    await expectSameBehavior(
+        `
+/* @inline */ function helper(n) { return () => n; }
+function fn() { return helper(C); }
+let result;
+try { result = fn(); } catch { result = () => 'threw'; }
+const C = 123;
+export function run() { return result(); }`,
+        [['run']]
+    );
+});
+
+it('checks private receivers before fields initialize without taking an existing name', async () => {
+    const source = `
+class Reader {
+    first = this.read();
+    #inlineBrand() { return 1; }
+    /* @inline */ #read() { return this.#inlineBrand(); }
+    read() { return this.#read(); }
+}
+export function run() { return new Reader().first; }`;
+    await expectSameBehavior(source, [['run']]);
+});
+
+it('checks the receiver before reading an uninitialized argument', async () => {
+    const source = `
+class C {
+    /* @inline */ #get(value) { return value; }
+    get() { return this.#get(LATE); }
+}
+let result;
+try { C.prototype.get.call({}); } catch (error) { result = error.name; }
+const LATE = 123;
+export function run() { return result; }`;
+    await expectSameBehavior(source, [['run']]);
+});
+
+describe('a name that is uninitialized at the call, and used only in a closure', () => {
+    it.each([
+        ['a default export', 'export default class LATE {}'],
+        ['a using declaration', 'using LATE = { [Symbol.dispose]() {} };'],
+        ['a destructured constant', 'const { LATE } = { LATE: 123 };']
+    ])('is read at the call when it is %s', async (_kind, declaration) => {
+        const code = await expectSameBehavior(
+            `
+/* @inline */ function helper(n) { return () => n; }
+function fn() { return helper(LATE); }
+let result;
+try { result = fn(); } catch { result = () => 'threw'; }
+${declaration}
+export function run() { return typeof result(); }`,
+            [['run']]
+        );
+        expect(code).toContain('const n = LATE;');
+    });
+
+    it("leaves a caller's own parameter of the same name as it is", async () => {
+        const code = await expectSameBehavior(
+            `
+/* @inline */ function helper(LATE, n) { return () => [LATE, n]; }
+function fn(LATE) { return helper(LATE, OTHER); }
+let result;
+try { result = fn(1); } catch { result = () => 'threw'; }
+const LATE = 123, OTHER = [];
+export function run() { return result(); }`,
+            [['run']]
+        );
+        expect(code).toContain('fn(LATE) { const n = OTHER;');
+    });
+});
+
+it('reads import.meta in a copy as the function did', async () => {
+    await expectSameBehavior(
+        `
+/* @inline */ function kind(suffix) { return typeof import.meta.url + suffix; }
+export function run() { return kind(SUFFIX); }
+const SUFFIX = '!';`,
+        [['run']]
+    );
+});

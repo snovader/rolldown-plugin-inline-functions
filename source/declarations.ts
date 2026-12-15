@@ -1,5 +1,5 @@
 import type { ESTree } from 'rolldown/utils';
-import type { Node } from './syntax.ts';
+import { isType, walkOwn, type Node } from './syntax.ts';
 
 /** A function or method that `@inline` can mark */
 export interface Declaration {
@@ -15,6 +15,12 @@ export interface Declaration {
     name?: string;
 }
 
+interface Caller {
+    fn: ESTree.Function;
+    /** A binding introduced when copying a module function into a class */
+    className?: string;
+}
+
 /**
  * What can call one another by name: a module's functions, or a class's
  * instance methods
@@ -27,13 +33,13 @@ export interface Scope {
      * The functions that a copy of a declaration's body can replace the body
      * of: the declarations, and others whose bodies run the same.
      */
-    callers: ESTree.Function[];
+    callers: Caller[];
 }
 
 /** Keep private names local to their class, and module functions to their module. */
 export function scopes(program: ESTree.Program): Scope[] {
     const functions: Declaration[] = [];
-    const callers: ESTree.Function[] = [];
+    const callers: Caller[] = [];
     const all: Scope[] = [{ root: program, declarations: functions, callers }];
     // A class's body is strict, and a script's function isn't, so a copy of
     // one could run differently in the other
@@ -44,7 +50,7 @@ export function scopes(program: ESTree.Program): Scope[] {
         const node = exported ? statement.declaration : statement;
 
         if (node?.type === 'FunctionDeclaration') {
-            callers.push(node);
+            callers.push({ fn: node });
             functions.push({
                 start: statement.start,
                 end: statement.end,
@@ -56,7 +62,12 @@ export function scopes(program: ESTree.Program): Scope[] {
             all.push(classScope(node.body, members));
             // A function reads no `this`, so any method can run its body
             if (strict) {
-                callers.push(...members.map(member => member.value));
+                for (const member of members) {
+                    callers.push({
+                        fn: member.value,
+                        className: node.id?.name
+                    });
+                }
             }
         }
     }
@@ -94,33 +105,134 @@ function classScope(
     return {
         root: body,
         declarations,
-        callers: instance.map(member => member.value)
+        callers: instance.map(member => ({ fn: member.value }))
     };
 }
 
-/**
- * The names that a module declares with `let` or `var`, whose values can
- * change between a call and a later read
- */
-export function reassignableNames(program: ESTree.Program): Set<string> {
+/** What a module's own names can hold when a caller passes them as arguments */
+export interface Bindings {
+    /**
+     * The names declared with `let` or `var`, whose values can change between
+     * a call and a later read
+     */
+    reassignable: Set<string>;
+    /**
+     * The names that might be uninitialized when a caller runs. A copy reads
+     * one at the call, as the call did, rather than where the body uses it.
+     */
+    eager: Set<string>;
+}
+
+export function moduleBindings(program: ESTree.Program): Bindings {
+    return {
+        reassignable: reassignableNames(program),
+        eager: uninitializedNames(program)
+    };
+}
+
+type Statement = ESTree.Program['body'][number];
+
+/** What a statement declares, or the statement itself: `export` holds one */
+function declarationOf(statement: Statement): Node | null {
+    return statement.type === 'ExportNamedDeclaration' ||
+        statement.type === 'ExportDefaultDeclaration'
+        ? statement.declaration
+        : statement;
+}
+
+function reassignableNames(program: ESTree.Program): Set<string> {
     const names = new Set<string>();
     for (const statement of program.body) {
-        const node =
-            statement.type === 'ExportNamedDeclaration'
-                ? statement.declaration
-                : statement;
+        const node = declarationOf(statement);
+        if (node?.type === 'VariableDeclaration' && node.kind === 'let') {
+            addDeclaredNames(node, names);
+        }
+    }
+
+    // A var in a block or a loop still belongs to the module.
+    const visit = (node: Node): boolean | void => {
+        if (node.type === 'StaticBlock' || node.type === 'TSModuleBlock') {
+            return false;
+        }
+        if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+            addDeclaredNames(node, names);
+        }
+    };
+    walkOwn(program, visit, false);
+
+    return names;
+}
+
+/**
+ * The names that might be uninitialized when a caller runs, since the module's
+ * code can run before their declarations do. Two kinds are known to be ready:
+ * a function, which is hoisted, and a constant that's set to a literal before
+ * anything of the module can run. Every other declaration counts, whatever its
+ * kind, so that one the plugin hasn't met is read at the call too.
+ */
+function uninitializedNames(program: ESTree.Program): Set<string> {
+    const names = new Set<string>();
+    // In a cycle, an importer can call an exported function before this
+    // module runs at all.
+    let mayHaveRun = program.body.some(importsModule);
+
+    for (const statement of program.body) {
+        const node = declarationOf(statement);
         if (
-            node?.type !== 'VariableDeclaration' ||
-            (node.kind !== 'let' && node.kind !== 'var')
+            node == null ||
+            node.type === 'FunctionDeclaration' ||
+            isType(node)
         ) {
             continue;
         }
 
-        for (const declarator of node.declarations) {
-            addBoundNames(declarator.id, names);
+        if (node.type === 'ImportDeclaration') {
+            for (const specifier of node.specifiers) {
+                names.add(specifier.local.name);
+            }
+        } else if (node.type === 'VariableDeclaration') {
+            // A reassignable name counts too, though it's rejected first
+            for (const declarator of node.declarations) {
+                mayHaveRun ||= !isLiteralConstant(declarator);
+                if (mayHaveRun) {
+                    addBoundNames(declarator.id, names);
+                }
+            }
+        } else {
+            mayHaveRun = true;
+            // A class, an enum, a namespace, or a declaration yet to be met
+            if ('id' in node && node.id?.type === 'Identifier') {
+                names.add(node.id.name);
+            }
         }
     }
     return names;
+}
+
+function importsModule(statement: Statement): boolean {
+    return (
+        statement.type === 'ImportDeclaration' ||
+        statement.type === 'ExportAllDeclaration' ||
+        (statement.type === 'ExportNamedDeclaration' &&
+            statement.source != null)
+    );
+}
+
+/** Whether a declarator is `name = literal`, which runs none of the module */
+function isLiteralConstant(declarator: ESTree.VariableDeclarator): boolean {
+    return (
+        declarator.id.type === 'Identifier' &&
+        declarator.init?.type === 'Literal'
+    );
+}
+
+function addDeclaredNames(
+    declaration: ESTree.VariableDeclaration,
+    names: Set<string>
+): void {
+    for (const declarator of declaration.declarations) {
+        addBoundNames(declarator.id, names);
+    }
 }
 
 function addBoundNames(pattern: Node, names: Set<string>): void {
