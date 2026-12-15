@@ -14,7 +14,7 @@ it can't inline a marked function safely, the build fails.
 
 ## Quick start
 
-Install it, beside rolldown 1.5 or later, on Node 24.13.1 or later:
+Install it, beside rolldown 1.0 or later, on Node 24.13.1 or later:
 
 ```sh
 npm install --save-dev rolldown-plugin-inline-functions
@@ -114,6 +114,25 @@ leave a marked function as it is or change what it does:
 | An argument          | It's any expression but an identifier or a string literal. Its name is declared with `let` or `var`, or is used in the body. A caller's own parameters are reordered, renamed or left out. |
 | A caller             | It calls the function as a statement, and the function returns a value.                                                                                                                    |
 | Any other reference  | The function is called in a body with other statements, in an arrow function or from a method, passed as a value, exported, or its name is declared again anywhere in the module.          |
+
+To tell the plugin's failures from a build's others, look for an `InlineError`
+among the errors of the error that the build throws. Rolldown adds the module's
+`id` to it, and the line and column as `loc`:
+
+```js
+import { rolldown } from 'rolldown';
+import { InlineError } from 'rolldown-plugin-inline-functions';
+
+try {
+    await rolldown(options);
+} catch (error) {
+    for (const unsafe of error.errors ?? []) {
+        if (unsafe instanceof InlineError) {
+            console.error(unsafe.id, unsafe.loc.line, unsafe.message);
+        }
+    }
+}
+```
 
 ## Options
 

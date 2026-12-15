@@ -2,6 +2,8 @@ import type { Plugin } from 'rolldown';
 import { InlineError } from './errors.ts';
 import { inline } from './inline.ts';
 
+export { InlineError };
+
 /**
  * Which modules a filter matches by their ids: a glob pattern, or a regular
  * expression, which is tested against the id with forward slashes
@@ -46,8 +48,10 @@ export function inlineFunctions(options: InlineFunctionsOptions = {}): Plugin {
                 try {
                     return inline(code, id);
                 } catch (error) {
+                    // The error itself, which Rolldown adds the module and the
+                    // position's line to, and keeps among the build's errors
                     if (error instanceof InlineError) {
-                        this.error(error.message, error.position);
+                        this.error(error, error.position);
                     }
                     throw error;
                 }

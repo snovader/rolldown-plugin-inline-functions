@@ -234,6 +234,12 @@ them: the author does.
   convention for its plugins. `rolldown-plugin-inline` is another author's
   package, which imports files as strings. The plugin's function is
   `inlineFunctions()`, and its name in a build is `inline-functions`.
+- The peer range of rolldown starts at 1.0.0, the oldest version that the tests
+  pass on. CI's `Test (oldest rolldown)` installs the range's first version and
+  runs the tests on it, so raise the range in the same change as a use of
+  something newer. The repository itself installs the latest. Rolldown words a
+  bundle's comments differently between versions, so `test/package.test.ts`
+  compares the README's bundle without them.
 - rolldown is the package's one dependency, and a peer, since the plugin runs in
   its user's build: it takes the parser, the visitor and the magic string from
   rolldown, rather than from `oxc-parser` and `magic-string`. Adding a

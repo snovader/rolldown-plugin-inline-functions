@@ -79,11 +79,30 @@ jobs:
       - name: Run tests on the bundle
         run: yarn test:dist
 
+  # The package's peer range starts at a version of rolldown that the tests
+  # above don't install, so this job installs that one, and runs them on it
+  test-oldest-rolldown:
+    name: Test (oldest rolldown)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout GitHub repo
+        uses: actions/checkout@v7
+
+      - name: Prepare dependencies
+        uses: ./.github/actions/prepare-node-dependencies
+
+      - name: Install the oldest rolldown of the peer range
+        run: yarn add --dev "rolldown@$(node -p "require('./package.json').peerDependencies.rolldown.replace('^', '')")"
+
+      - name: Run tests
+        run: yarn test
+
   # The check for the main branch's ruleset to require. It passes when every
   # job passed.
   checks:
     name: Checks
-    needs: [verify, test]
+    needs: [verify, test, test-oldest-rolldown]
     # Runs after a failure too, since GitHub counts a skipped required check as
     # passed
     if: always()
