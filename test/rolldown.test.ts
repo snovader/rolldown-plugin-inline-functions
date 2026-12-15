@@ -12,7 +12,10 @@ const USES_ARGUMENTS = fileURLToPath(new URL('fixtures/uses-arguments.ts', impor
 async function bundle(input: string, options?: InlineFunctionsOptions): Promise<OutputChunk> {
     const build = await rolldown({ input, plugins: [inlineFunctions(options)] });
     try {
-        const { output } = await build.generate({ format: 'esm', sourcemap: true });
+        // The map without the comment that names its file, which Node
+        // 24.13.1 fails to resolve from the `data:` URL that a test loads the
+        // code by
+        const { output } = await build.generate({ format: 'esm', sourcemap: 'hidden' });
         return output[0];
     } finally {
         await build.close();
