@@ -318,3 +318,92 @@ ${callers.join('\n')}`;
         expect(code).not.toContain('helper');
     }
 );
+
+it('keeps statements separate across a removed declaration', async () => {
+    await expectSameBehavior(
+        `
+let calls = 0
+function log() { calls++; return () => calls += 10 }
+log()
+/* @inline */ function f() { return calls }
+(log)()
+export function run() { return f() }`,
+        [['run']]
+    );
+});
+
+it('keeps a field separate from a computed method across a removed method', async () => {
+    await expectSameBehavior(
+        `
+class C {
+    n = 1
+    /* @inline */ #read() { return this.n }
+    ['read']() { return this.#read() }
+}
+export function run() { return new C().read() }`,
+        [['run']]
+    );
+});
+
+it('checks the receiver of a borrowed method before running any of the copy', async () => {
+    await expectSameBehavior(
+        `
+export const log = [];
+class C {
+    /* @inline */ #get() { log.push(1); return 42; }
+    get() { return this.#get(); }
+}
+export function run() { return C.prototype.get.call({}); }`,
+        [['run']]
+    );
+});
+
+it('checks the receiver of a getter called through a proxy', async () => {
+    await expectSameBehavior(
+        `
+class C {
+    /* @inline */ #read() { return 2; }
+    get x() { return this.#read(); }
+}
+export function run() { return new Proxy(new C(), {}).x; }`,
+        [['run']]
+    );
+});
+
+it('reads an uninitialized constant at the call even when only a closure needs it', async () => {
+    await expectSameBehavior(
+        `
+/* @inline */ function helper(n) { return () => n; }
+function fn() { return helper(C); }
+let result;
+try { result = fn(); } catch { result = () => 'threw'; }
+const C = 123;
+export function run() { return result(); }`,
+        [['run']]
+    );
+});
+
+it('checks private receivers before fields initialize without taking an existing name', async () => {
+    const source = `
+class Reader {
+    first = this.read();
+    #inlineBrand() { return 1; }
+    /* @inline */ #read() { return this.#inlineBrand(); }
+    read() { return this.#read(); }
+}
+export function run() { return new Reader().first; }`;
+    await expectSameBehavior(source, [['run']]);
+});
+
+it('checks the receiver before reading an uninitialized argument', async () => {
+    const source = `
+class C {
+    /* @inline */ #get(value) { return value; }
+    get() { return this.#get(LATE); }
+}
+let result;
+try { C.prototype.get.call({}); } catch (error) { result = error.name; }
+const LATE = 123;
+export function run() { return result; }`;
+    await expectSameBehavior(source, [['run']]);
+});

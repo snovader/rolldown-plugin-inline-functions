@@ -32,8 +32,8 @@ function positionOf(code: string, text: string): Position {
 }
 
 /** Where the transformed code's first `text` is from in the source */
-function originOf(text: string): Position {
-    const { code, map } = inline(SOURCE, 'scales.js');
+function originOf(text: string, source = SOURCE): Position {
+    const { code, map } = inline(source, 'scales.js');
     const { line, column } = positionOf(code, text);
 
     const entry = new SourceMap({ ...map, file: 'scales.js', sourceRoot: '' }).findEntry(
@@ -74,4 +74,16 @@ it('maps what the plugin leaves alone to itself, before and after its edits', ()
     ]) {
         expect(originOf(text)).toStrictEqual(positionOf(SOURCE, text));
     }
+});
+
+it('maps the private check and eager read to the call and its argument', () => {
+    const source = `
+class Reader {
+    /* @inline */ #read(size) { return () => size; }
+    read() { return this.#read(SIZE); }
+}
+const SIZE = 1;`;
+    expect(originOf('this.#inlineBrand', source)).toStrictEqual(positionOf(source, 'this.#read'));
+    expect(originOf('SIZE;', source)).toStrictEqual(positionOf(source, 'SIZE)'));
+    expect(originOf('return ()', source)).toStrictEqual(positionOf(source, 'return ()'));
 });

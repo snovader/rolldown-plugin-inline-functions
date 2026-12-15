@@ -1,4 +1,5 @@
 import type { ESTree } from 'rolldown/utils';
+import type { Bindings } from './declarations.ts';
 import { InlineError } from './errors.ts';
 import { verbatim, type Piece } from './source-map.ts';
 import { roleOf, walkValues, type Node, type Role } from './syntax.ts';
@@ -10,8 +11,12 @@ export interface Inlined {
     params: string[];
 }
 
-/** The pieces of the body's copy for the caller `fn`, which passes `args` */
-export type Expand = (fn: ESTree.Function, args: ESTree.Argument[]) => Piece[];
+/** The pieces of the body's copy for the forwarding `call` in `fn` */
+export type Expand = (
+    fn: ESTree.Function,
+    call: ESTree.CallExpression,
+    className?: string
+) => Piece[];
 
 /** A use of one of the function's parameters in its body */
 interface Use {
@@ -32,13 +37,14 @@ interface Use {
  */
 export function template(
     code: string,
-    { body, params }: Inlined,
-    reassignable: Set<string>
+    { name, body, params }: Inlined,
+    bindings: Bindings,
+    brand?: string
 ): Expand {
     const identifiers = new Set<string>();
     const uses: Use[] = [];
     walkValues(body, (node, parent, key, grandparent) => {
-        if (node.type !== 'Identifier') {
+        if (node.type !== 'Identifier' && node.type !== 'JSXIdentifier') {
             return;
         }
         const role = roleOf(parent, key, grandparent);
@@ -54,17 +60,65 @@ export function template(
         }
     });
 
-    return (fn, args) => {
+    function prepareCall(
+        fn: ESTree.Function,
+        call: ESTree.CallExpression,
+        pieces: Piece[]
+    ): string[] {
+        const args = call.arguments;
         const names = argumentNames(
             fn,
             params,
             args,
             identifiers,
-            reassignable
+            bindings.reassignable
         );
 
+        // A private call checks its receiver first. Read possibly uninitialized
+        // bindings next, in argument order, even for uses in closures.
+        if (brand) {
+            pieces.push({
+                text: ` this.${brand};`,
+                origin: call.start,
+                verbatim: false
+            });
+        }
+        for (let index = fn.params.length; index < args.length; index++) {
+            const arg = args[index];
+            if (arg.type === 'Identifier' && bindings.capture.has(arg.name)) {
+                const local = params[index];
+                pieces.push({
+                    text: ` const ${local} = ${arg.name};`,
+                    origin: arg.start,
+                    verbatim: false
+                });
+                names[index] = local;
+            }
+        }
+
+        return names;
+    }
+
+    return (fn, call, className) => {
+        if (className && identifiers.has(className)) {
+            throw new InlineError(
+                `@inline function ${name} could capture class name ${className}`,
+                fn.start
+            );
+        }
+
         const pieces: Piece[] = [];
+        const names = prepareCall(fn, call, pieces);
+        const args = call.arguments;
         let position = body.start;
+        if (pieces.length > 0) {
+            position = afterDirectives(body);
+            if (position > body.start + 1 && code[position - 1] !== ';') {
+                pieces[0].text = ';' + pieces[0].text;
+            }
+            pieces.unshift(verbatim(code, body.start, position));
+        }
+
         for (const { node, index, role, method } of uses) {
             if (index < fn.params.length) {
                 continue;
@@ -95,6 +149,21 @@ export function template(
         pieces.push(verbatim(code, position, body.end));
         return pieces;
     };
+}
+
+/** Inserting a statement before "use strict" would disable it. */
+function afterDirectives(body: ESTree.FunctionBody): number {
+    let position = body.start + 1;
+    for (const statement of body.body) {
+        if (
+            statement.type !== 'ExpressionStatement' ||
+            statement.directive == null
+        ) {
+            break;
+        }
+        position = statement.end;
+    }
+    return position;
 }
 
 /** The callee `view[node]` of a call, if `node` names its method */
@@ -129,10 +198,9 @@ function methodAccess(member: ESTree.MemberExpression, name: string): string {
 }
 
 /**
- * What each argument puts in the copied body. The caller introduces no
- * bindings of its own, and an identifier that it passes is read where the
- * body used the parameter, rather than once at the call: so it has to mean
- * the same there, and to have the same value then.
+ * What each argument puts in the copied body. A passed identifier must
+ * resolve to the same binding even in a nested function and even when a
+ * different parameter becomes a local constant.
  */
 function argumentNames(
     fn: ESTree.Function,
@@ -178,14 +246,14 @@ function argumentNames(
                     arg.start
                 );
             }
-        } else if (identifiers.has(arg.name)) {
+        } else if (identifiers.has(arg.name) || params.includes(arg.name)) {
             throw new InlineError(
                 `Conflicting @inline name ${arg.name}`,
                 arg.start
             );
-        } else if (arg.name === 'arguments') {
+        } else if (arg.name === 'arguments' || arg.name === 'eval') {
             throw new InlineError(
-                'An @inline argument cannot be arguments',
+                `An @inline argument cannot be ${arg.name}`,
                 arg.start
             );
         } else if (reassignable.has(arg.name)) {

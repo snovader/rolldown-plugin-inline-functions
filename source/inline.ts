@@ -1,7 +1,8 @@
 import { parseSync, type ESTree } from 'rolldown/utils';
 import {
-    reassignableNames,
+    moduleBindings,
     scopes,
+    type Bindings,
     type Declaration,
     type Scope
 } from './declarations.ts';
@@ -22,7 +23,7 @@ interface Module {
     edits: Edit[];
     /** The functions that `@inline` marks */
     marked: Set<ESTree.Function>;
-    reassignable: Set<string>;
+    bindings: Bindings;
 }
 
 /**
@@ -49,7 +50,7 @@ export function inline(code: string, id: string): Transformed {
         code,
         edits: [],
         marked: new Set(),
-        reassignable: reassignableNames(program)
+        bindings: moduleBindings(program)
     };
     const inlined: Array<[Scope, Declaration, number]> = [];
     for (const scope of all) {
@@ -77,11 +78,41 @@ export function inline(code: string, id: string): Transformed {
             references.set(scope, found);
         }
 
-        const calls = expand(module, scope, declaration);
-        checkReferences(declaration, found.get(declaration.name!) ?? [], calls);
-        module.edits.push({ start: marker, end: declaration.end, pieces: [] });
+        const calls = expand(module, scope, declaration, found.brand?.name);
+        checkReferences(declaration, found, calls);
+        module.edits.push(
+            removal(marker, declaration, found.brand, calls.size)
+        );
     }
     return assemble(code, id, module.edits);
+}
+
+interface Brand {
+    name: string;
+    declared: boolean;
+}
+
+/**
+ * Leave an empty statement or class element so that the next statement or
+ * computed method can't continue an expression or field initializer. Keep
+ * the end of the directive prologue in place too.
+ */
+function removal(
+    marker: number,
+    declaration: Declaration,
+    brand: Brand | undefined,
+    callers: number
+): Edit {
+    let text = ';';
+    if (brand && !brand.declared && callers > 0) {
+        text += `${brand.name}() {}`;
+        brand.declared = true;
+    }
+    return {
+        start: marker,
+        end: declaration.end,
+        pieces: [{ text, origin: declaration.start, verbatim: false }]
+    };
 }
 
 /**
@@ -91,7 +122,8 @@ export function inline(code: string, id: string): Transformed {
 function expand(
     module: Module,
     scope: Scope,
-    declaration: Declaration
+    declaration: Declaration,
+    brand: string | undefined
 ): Set<Node> {
     const { fn } = declaration;
     const name = declaration.name!;
@@ -114,9 +146,9 @@ function expand(
     const inlined: Inlined = { name, body: fn.body, params };
     checkBody(inlined);
 
-    const expandInto = template(module.code, inlined, module.reassignable);
+    const expandInto = template(module.code, inlined, module.bindings, brand);
     const calls = new Set<Node>();
-    for (const caller of scope.callers) {
+    for (const { fn: caller, className } of scope.callers) {
         const body = caller.body;
         if (caller === fn || body == null || body.body.length !== 1) {
             continue;
@@ -152,7 +184,7 @@ function expand(
         module.edits.push({
             start: body.start,
             end: body.end,
-            pieces: expandInto(caller, call.arguments)
+            pieces: expandInto(caller, call, className)
         });
     }
 
@@ -176,11 +208,18 @@ function calleeOf(callee: Node): { name: string; node: Node } | undefined {
 
 /**
  * A copied body runs in its caller, with the caller's `arguments`, and for a
- * function, the caller's `this` and `new.target`. `eval` could read the
- * parameters that the copy no longer has.
+ * function, its `this`. Even a private method can acquire a different
+ * `new.target` in a constructor. Each copy of a tagged template would
+ * supply the tag with a different template object.
  */
 function checkBody({ name, body }: Inlined): void {
     walkValues(body, (node, parent, key, grandparent) => {
+        if (node.type === 'TaggedTemplateExpression') {
+            throw new InlineError(
+                `@inline function ${name} cannot copy a tagged template`,
+                node.start
+            );
+        }
         if (
             node.type === 'Identifier' &&
             node.name === 'eval' &&
@@ -212,7 +251,10 @@ function checkBody({ name, body }: Inlined): void {
                 node.start
             );
         }
-        if (!method && node.type === 'MetaProperty') {
+        if (
+            node.type === 'MetaProperty' &&
+            (!method || node.meta.name === 'new')
+        ) {
             throw new InlineError(
                 `@inline function ${name} cannot use new.target`,
                 node.start
@@ -238,7 +280,11 @@ interface Reference {
 }
 
 /** The references to each function that a scope declares with a name, by the name */
-type References = Map<string, Reference[]>;
+interface References {
+    byName: Map<string, Reference[]>;
+    evalAt?: number;
+    brand?: Brand;
+}
 
 /**
  * Finds the references to a scope's named functions in one walk of the scope,
@@ -246,23 +292,46 @@ type References = Map<string, Reference[]>;
  * the same name refers to nothing, and is left out.
  */
 function referencesIn(scope: Scope): References {
-    const references: References = new Map();
+    const byName = new Map<string, Reference[]>();
+    const references: References = { byName };
+    const privateNames =
+        scope.root.type === 'ClassBody' ? new Set<string>() : undefined;
     for (const { name } of scope.declarations) {
         if (name != null) {
-            references.set(name, []);
+            byName.set(name, []);
         }
     }
 
     walkValues(scope.root, (node, parent, key, grandparent) => {
         if (node.type === 'PrivateIdentifier') {
-            references.get('#' + node.name)?.push({ node, parent });
-        } else if (node.type === 'Identifier') {
-            const found = references.get(node.name);
+            privateNames?.add(node.name);
+            byName.get('#' + node.name)?.push({ node, parent });
+        } else if (
+            node.type === 'Identifier' ||
+            node.type === 'JSXIdentifier'
+        ) {
+            if (
+                node.name === 'eval' &&
+                roleOf(parent, key, grandparent) !== 'name'
+            ) {
+                references.evalAt ??= node.start;
+            }
+            const found = byName.get(node.name);
             if (found != null && roleOf(parent, key, grandparent) !== 'name') {
                 found.push({ node, parent });
             }
         }
     });
+    // Reading a private method checks the receiver before the arguments
+    // run. A single fresh method shares that check across the copies. A
+    // field could still be uninitialized during an earlier field initializer.
+    if (privateNames != null) {
+        let name = 'inlineBrand';
+        while (privateNames.has(name)) {
+            name += '$';
+        }
+        references.brand = { name: '#' + name, declared: false };
+    }
     return references;
 }
 
@@ -274,10 +343,17 @@ function referencesIn(scope: Scope): References {
  */
 function checkReferences(
     { fn, name }: Declaration,
-    references: Reference[],
+    { byName, evalAt }: References,
     calls: Set<Node>
 ): void {
-    for (const { node, parent } of references) {
+    if (evalAt != null) {
+        throw new InlineError(
+            `eval could refer to removed @inline function ${name}`,
+            evalAt
+        );
+    }
+
+    for (const { node, parent } of byName.get(name!) ?? []) {
         const declared =
             node === fn.id ||
             (parent?.type === 'MethodDefinition' && parent.value === fn);
