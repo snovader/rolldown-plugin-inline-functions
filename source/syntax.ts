@@ -72,7 +72,7 @@ const VALUE_NODES = new Set([
 ]);
 
 /** Whether a node is a type, which names no value, and which Rolldown strips */
-function isType(node: Node): boolean {
+export function isType(node: Node): boolean {
     return node.type.startsWith('TS') && !VALUE_NODES.has(node.type);
 }
 

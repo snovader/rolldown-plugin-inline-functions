@@ -161,3 +161,14 @@ init();
 const LATE = 123;`;
     expect(inline(source, 'late.cjs').code).toContain('"use strict"; const value = LATE;');
 });
+
+it.each(['enum LATE { A }', 'namespace LATE { export const a = 1; }'])(
+    'reads at the call a name that %s declares',
+    declaration => {
+        const source = `
+/* @inline */ function read(value: unknown) { return () => value; }
+function wrapper() { return read(LATE); }
+${declaration}`;
+        expect(inline(source, 'late.ts').code).toContain('{ const value = LATE; return');
+    }
+);

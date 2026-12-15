@@ -99,10 +99,16 @@ The caller's body is one call to the marked function.
   the function returns no value.
 
 Pass names whose values don't change. A copy can read a name wherever the
-function used its parameter. If an import, class or constant might still be
+function used its parameter. If a name that the module declares might still be
 uninitialized when the caller runs, the copy reads it into a local constant
 first. That keeps the original timing of the read, even if only a closure uses
-the value.
+the value. Functions are always ready, and so are constants that the module sets
+to literals before any of its other code.
+
+A name that the module doesn't declare, such as a global, is read only where the
+function used its parameter. If no such global exists, the call throws
+`ReferenceError`. The copy throws it only when it reaches the use, and `typeof`
+of the parameter gives `'undefined'` instead.
 
 The marked function and its comment disappear. For a private method, the class
 gets one empty private method shared by the copies. Each copy reads that method

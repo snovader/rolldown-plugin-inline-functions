@@ -430,3 +430,15 @@ const other = 1;
 export function run() { return read(LATE, other); }`;
     expect(() => inline(source, 'conflict.js')).toThrow(/Conflicting @inline name other/);
 });
+
+it('rejects eval in a class that could name a removed private method', () => {
+    const source = `
+class Reader {
+    /* @inline */ #read() { return 1; }
+    read() { return this.#read(); }
+    run(code) { return eval(code); }
+}`;
+    expect(() => inline(source, 'reader.js')).toThrow(
+        /eval could refer to removed @inline function #read/
+    );
+});

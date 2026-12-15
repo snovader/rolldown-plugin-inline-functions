@@ -60,45 +60,6 @@ export function template(
         }
     });
 
-    function prepareCall(
-        fn: ESTree.Function,
-        call: ESTree.CallExpression,
-        pieces: Piece[]
-    ): string[] {
-        const args = call.arguments;
-        const names = argumentNames(
-            fn,
-            params,
-            args,
-            identifiers,
-            bindings.reassignable
-        );
-
-        // A private call checks its receiver first. Read possibly uninitialized
-        // bindings next, in argument order, even for uses in closures.
-        if (brand) {
-            pieces.push({
-                text: ` this.${brand};`,
-                origin: call.start,
-                verbatim: false
-            });
-        }
-        for (let index = fn.params.length; index < args.length; index++) {
-            const arg = args[index];
-            if (arg.type === 'Identifier' && bindings.capture.has(arg.name)) {
-                const local = params[index];
-                pieces.push({
-                    text: ` const ${local} = ${arg.name};`,
-                    origin: arg.start,
-                    verbatim: false
-                });
-                names[index] = local;
-            }
-        }
-
-        return names;
-    }
-
     return (fn, call, className) => {
         if (className && identifiers.has(className)) {
             throw new InlineError(
@@ -107,16 +68,19 @@ export function template(
             );
         }
 
-        const pieces: Piece[] = [];
-        const names = prepareCall(fn, call, pieces);
         const args = call.arguments;
+        const names = argumentNames(fn, params, args, identifiers, bindings);
+        const statements = prelude(fn, call, params, bindings.eager, brand);
+
+        const pieces: Piece[] = [];
         let position = body.start;
-        if (pieces.length > 0) {
+        if (statements.length > 0) {
             position = afterDirectives(body);
+            // A directive without its semicolon would continue into them
             if (position > body.start + 1 && code[position - 1] !== ';') {
-                pieces[0].text = ';' + pieces[0].text;
+                statements[0].text = ';' + statements[0].text;
             }
-            pieces.unshift(verbatim(code, body.start, position));
+            pieces.push(verbatim(code, body.start, position), ...statements);
         }
 
         for (const { node, index, role, method } of uses) {
@@ -151,7 +115,47 @@ export function template(
     };
 }
 
-/** Inserting a statement before "use strict" would disable it. */
+/**
+ * The statements that a copy runs before the body, as a call does before it
+ * enters the function: a private call checks its receiver first, and then
+ * each argument is read, in order. Only the names that might be uninitialized
+ * are read here, into constants named as the parameters, so that the body
+ * reads those. The caller `fn`'s own parameters are its arguments already.
+ */
+function prelude(
+    fn: ESTree.Function,
+    call: ESTree.CallExpression,
+    params: string[],
+    eager: Set<string>,
+    brand: string | undefined
+): Piece[] {
+    const statements: Piece[] = [];
+    if (brand) {
+        statements.push({
+            text: ` this.${brand};`,
+            origin: call.start,
+            verbatim: false
+        });
+    }
+
+    const args = call.arguments;
+    for (let index = fn.params.length; index < args.length; index++) {
+        const arg = args[index];
+        if (arg.type === 'Identifier' && eager.has(arg.name)) {
+            statements.push({
+                text: ` const ${params[index]} = ${arg.name};`,
+                origin: arg.start,
+                verbatim: false
+            });
+        }
+    }
+    return statements;
+}
+
+/**
+ * Where a body's directives end. A statement before "use strict" would
+ * disable it.
+ */
 function afterDirectives(body: ESTree.FunctionBody): number {
     let position = body.start + 1;
     for (const statement of body.body) {
@@ -198,16 +202,17 @@ function methodAccess(member: ESTree.MemberExpression, name: string): string {
 }
 
 /**
- * What each argument puts in the copied body. A passed identifier must
- * resolve to the same binding even in a nested function and even when a
- * different parameter becomes a local constant.
+ * What each argument puts in the copied body: its own name, or the
+ * parameter's, where `prelude()` reads the argument into a constant of that
+ * name. A passed identifier must resolve to the same binding even in a nested
+ * function and even when a different parameter becomes a local constant.
  */
 function argumentNames(
     fn: ESTree.Function,
     params: string[],
     args: ESTree.Argument[],
     identifiers: Set<string>,
-    reassignable: Set<string>
+    { reassignable, eager }: Bindings
 ): string[] {
     if (args.length !== params.length || fn.params.length > params.length) {
         throw new InlineError(
@@ -262,6 +267,6 @@ function argumentNames(
                 arg.start
             );
         }
-        return arg.name;
+        return eager.has(arg.name) ? params[index] : arg.name;
     });
 }

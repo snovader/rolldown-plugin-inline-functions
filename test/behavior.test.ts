@@ -1,4 +1,4 @@
-import { expect, it } from 'hypotes';
+import { describe, expect, it } from 'hypotes';
 import { fc, it as property } from 'hypotes/fast-check';
 import { expectSameBehavior, type Call } from '#test/modules';
 
@@ -406,4 +406,48 @@ try { C.prototype.get.call({}); } catch (error) { result = error.name; }
 const LATE = 123;
 export function run() { return result; }`;
     await expectSameBehavior(source, [['run']]);
+});
+
+describe('a name that is uninitialized at the call, and used only in a closure', () => {
+    it.each([
+        ['a default export', 'export default class LATE {}'],
+        ['a using declaration', 'using LATE = { [Symbol.dispose]() {} };'],
+        ['a destructured constant', 'const { LATE } = { LATE: 123 };']
+    ])('is read at the call when it is %s', async (_kind, declaration) => {
+        const code = await expectSameBehavior(
+            `
+/* @inline */ function helper(n) { return () => n; }
+function fn() { return helper(LATE); }
+let result;
+try { result = fn(); } catch { result = () => 'threw'; }
+${declaration}
+export function run() { return typeof result(); }`,
+            [['run']]
+        );
+        expect(code).toContain('const n = LATE;');
+    });
+
+    it("leaves a caller's own parameter of the same name as it is", async () => {
+        const code = await expectSameBehavior(
+            `
+/* @inline */ function helper(LATE, n) { return () => [LATE, n]; }
+function fn(LATE) { return helper(LATE, OTHER); }
+let result;
+try { result = fn(1); } catch { result = () => 'threw'; }
+const LATE = 123, OTHER = [];
+export function run() { return result(); }`,
+            [['run']]
+        );
+        expect(code).toContain('fn(LATE) { const n = OTHER;');
+    });
+});
+
+it('reads import.meta in a copy as the function did', async () => {
+    await expectSameBehavior(
+        `
+/* @inline */ function kind(suffix) { return typeof import.meta.url + suffix; }
+export function run() { return kind(SUFFIX); }
+const SUFFIX = '!';`,
+        [['run']]
+    );
 });
