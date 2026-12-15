@@ -6,6 +6,7 @@ import { inlineFunctions, type InlineFunctionsOptions } from 'rolldown-plugin-in
 import { load } from '#test/modules';
 
 const SCALES = fileURLToPath(new URL('fixtures/scales.ts', import.meta.url));
+const PLAIN = fileURLToPath(new URL('fixtures/plain.ts', import.meta.url));
 const USES_ARGUMENTS = fileURLToPath(new URL('fixtures/uses-arguments.ts', import.meta.url));
 
 /** The bundle that rolldown builds from `input` with the plugin */
@@ -69,6 +70,37 @@ it.each<[string, InlineFunctionsOptions]>([
 ])('inlines in a module that is %s', async (_, options) => {
     const { code } = await bundle(SCALES, options);
     expect(code).not.toContain('scaled');
+});
+
+/** Builds `input` with the plugin, and returns the ids that its hook was called with. */
+async function transformedBy(input: string): Promise<string[]> {
+    const ids: string[] = [];
+    const plugin = inlineFunctions();
+    const transform = plugin.transform as {
+        handler: (this: unknown, code: string, id: string) => unknown;
+    };
+    const { handler } = transform;
+    transform.handler = function (code, id) {
+        ids.push(id);
+        return handler.call(this, code, id);
+    };
+
+    const build = await rolldown({ input, plugins: [plugin] });
+    try {
+        await build.generate({ format: 'esm' });
+    } finally {
+        await build.close();
+    }
+    return ids;
+}
+
+it('is called for a module that mentions @inline, and for no other', async () => {
+    // Rolldown filters the others out itself, without a call into JavaScript
+    expect(await transformedBy(PLAIN)).toStrictEqual([]);
+
+    const ids = await transformedBy(SCALES);
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toMatch(/scales\.ts$/);
 });
 
 it('fails the build on an unsafe use, naming the module and the position', async () => {

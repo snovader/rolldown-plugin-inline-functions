@@ -1,4 +1,9 @@
 {
     "extends": "@snovader/tsconfig/node",
-    "include": ["source", "test", "*.config.ts"]
+    "include": [
+        "source",
+        "test",
+        "benchmarks",
+        "*.config.ts"
+    ]
 }

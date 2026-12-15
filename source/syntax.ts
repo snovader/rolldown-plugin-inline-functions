@@ -34,7 +34,11 @@ export function walk(
         return;
     }
 
-    for (const [childKey, value] of Object.entries(node)) {
+    // Without an array of the node's entries, which a module's every node
+    // would allocate for every walk
+    const children = node as unknown as Record<string, unknown>;
+    for (const childKey in children) {
+        const value = children[childKey];
         if (Array.isArray(value)) {
             for (const item of value) {
                 if (isNode(item)) {

@@ -188,6 +188,26 @@ them: the author does.
   when they organize related behavior, rather than repeating the file's
   identity.
 
+## Benchmarks
+
+- `yarn bench` and `yarn bench:build` measure the plugin's cost in a build, on
+  benk. They aren't tests, and CI doesn't run them: run them after changing how
+  the plugin walks a module, or what it does for each marked function.
+- `benchmarks/transform.ts` times `inline()` on generated modules, beside
+  rolldown's parse of the same module, which is the least that a transformation
+  costs. Its last group holds the module's size and varies its marked functions:
+  the plugin's time has to follow the size, not their product. It did follow the
+  product while each function's references were found in a walk of its own,
+  which `referencesIn()` now does once for a scope.
+- `benchmarks/build.ts` times whole builds with and without the plugin, since
+  Rolldown applies the hook's filter, and a module without `@inline` has to cost
+  nothing. `test/rolldown.test.ts` checks that part without timing it: the hook
+  isn't called for such a module.
+- A walk visits every node of a module, so keep allocations out of `walk()`, and
+  walk a module a fixed number of times, whatever it marks.
+- The README's "Build time" gives numbers from these scripts, with their machine
+  and versions. Measure again before changing them.
+
 ## Package and runtime
 
 - The package supports the versions of Node that `engines` names. Use a built-in

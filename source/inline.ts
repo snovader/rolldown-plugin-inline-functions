@@ -69,15 +69,30 @@ export function inline(code: string, id: string): Transformed {
         );
     }
 
+    const references = new Map<Scope, References>();
     for (const [scope, declaration, marker] of inlined) {
-        expand(module, scope, declaration);
+        let found = references.get(scope);
+        if (found == null) {
+            found = referencesIn(scope);
+            references.set(scope, found);
+        }
+
+        const calls = expand(module, scope, declaration);
+        checkReferences(declaration, found.get(declaration.name!) ?? [], calls);
         module.edits.push({ start: marker, end: declaration.end, pieces: [] });
     }
     return assemble(code, id, module.edits);
 }
 
-/** Replace the body of each caller of `declaration` with a copy of its body. */
-function expand(module: Module, scope: Scope, declaration: Declaration): void {
+/**
+ * Replace the body of each caller of `declaration` with a copy of its body.
+ * Returns the callees of the calls that it expanded.
+ */
+function expand(
+    module: Module,
+    scope: Scope,
+    declaration: Declaration
+): Set<Node> {
     const { fn } = declaration;
     const name = declaration.name!;
     if (fn.async || fn.generator || fn.body == null) {
@@ -141,7 +156,7 @@ function expand(module: Module, scope: Scope, declaration: Declaration): void {
         });
     }
 
-    checkReferences(scope, declaration, name, calls);
+    return calls;
 }
 
 /** The name that a call's callee refers to a function or private method by */
@@ -216,6 +231,41 @@ function returnsValue(body: ESTree.FunctionBody): boolean {
     return found;
 }
 
+/** A reference to a function by its name, and the node that holds it */
+interface Reference {
+    node: Node;
+    parent: Node | null;
+}
+
+/** The references to each function that a scope declares with a name, by the name */
+type References = Map<string, Reference[]>;
+
+/**
+ * Finds the references to a scope's named functions in one walk of the scope,
+ * rather than in one for each `@inline` function. A property or a label of
+ * the same name refers to nothing, and is left out.
+ */
+function referencesIn(scope: Scope): References {
+    const references: References = new Map();
+    for (const { name } of scope.declarations) {
+        if (name != null) {
+            references.set(name, []);
+        }
+    }
+
+    walkValues(scope.root, (node, parent, key, grandparent) => {
+        if (node.type === 'PrivateIdentifier') {
+            references.get('#' + node.name)?.push({ node, parent });
+        } else if (node.type === 'Identifier') {
+            const found = references.get(node.name);
+            if (found != null && roleOf(parent, key, grandparent) !== 'name') {
+                found.push({ node, parent });
+            }
+        }
+    });
+    return references;
+}
+
 /**
  * The declaration is removed, so each reference to it has to be a call that
  * was expanded. A private name that's left would no longer parse, and an
@@ -223,41 +273,27 @@ function returnsValue(body: ESTree.FunctionBody): boolean {
  * elsewhere counts too, since the plugin doesn't resolve which a call means.
  */
 function checkReferences(
-    scope: Scope,
-    { fn }: Declaration,
-    name: string,
+    { fn, name }: Declaration,
+    references: Reference[],
     calls: Set<Node>
 ): void {
-    const type = name.startsWith('#') ? 'PrivateIdentifier' : 'Identifier';
-    const bare = name.replace(/^#/, '');
-    let declared = false;
-
-    walkValues(scope.root, (node, parent, key, grandparent) => {
-        if (node.type !== type || node.name !== bare || calls.has(node)) {
-            return;
-        }
-        if (type === 'Identifier') {
-            if (roleOf(parent, key, grandparent) === 'name') {
-                return;
-            }
-            if (node === fn.id) {
-                return;
-            }
-        } else if (
-            !declared &&
-            parent?.type === 'MethodDefinition' &&
-            parent.value === fn
-        ) {
-            declared = true;
-            return;
+    for (const { node, parent } of references) {
+        const declared =
+            node === fn.id ||
+            (parent?.type === 'MethodDefinition' && parent.value === fn);
+        if (declared || calls.has(node)) {
+            continue;
         }
 
         const inside = node.start >= fn.start && node.end <= fn.end;
+        const callers = name!.startsWith('#')
+            ? 'method of its class'
+            : 'function of its module';
         throw new InlineError(
             inside
                 ? `@inline function ${name} cannot refer to itself`
-                : `Unsupported reference to @inline function ${name}: it can only be called as the whole body of a ${type === 'Identifier' ? 'function of its module' : 'method of its class'}`,
+                : `Unsupported reference to @inline function ${name}: it can only be called as the whole body of a ${callers}`,
             node.start
         );
-    });
+    }
 }
