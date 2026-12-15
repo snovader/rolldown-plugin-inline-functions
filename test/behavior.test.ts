@@ -154,6 +154,87 @@ export function measured(value) { return measure(value, SIZE); }`;
     expect(code).toContain('{ size: value.size * SIZE }.size');
 });
 
+it("runs a function's copies in a class's methods, accessors and constructor", async () => {
+    const source = `
+export const log = [];
+const DOUBLE = 2;
+const TRIPLE = 3;
+
+/* @inline */
+function scale(value, factor) {
+    log.push(value);
+    return value * factor;
+}
+
+/* @inline */
+function record(value, factor) {
+    log.push(value * factor);
+}
+
+class Scales {
+    constructor(value) { record(value, DOUBLE); }
+    static tripled(value) { return scale(value, TRIPLE); }
+    doubled(value) { return scale(value, DOUBLE); }
+    get double() { return scale(DOUBLE, DOUBLE); }
+    set triple(value) { record(value, TRIPLE); }
+}
+
+export function run(value) {
+    const scales = new Scales(value);
+    scales.triple = value;
+    return [Scales.tripled(value), scales.doubled(value), scales.double, scales.triple];
+}`;
+
+    const code = await expectSameBehavior(source, [
+        ['run', 2],
+        ['run', 'text']
+    ]);
+    expect(code).not.toContain('scale(');
+    expect(code).not.toContain('record(');
+});
+
+it("runs a private method's copies in its class's accessors and constructor", async () => {
+    const source = `
+const BYTE = 1;
+const WORD = 2;
+
+class Reader {
+    position = 0;
+    read = [];
+
+    /* @inline */
+    #advance(size, method) {
+        this.read.push(this.position[method]());
+        this.position += size;
+        return this.position;
+    }
+    /* @inline */
+    #skip(size, start) {
+        this.position += size + start;
+    }
+    constructor(size) { this.#skip(size, WORD); }
+    get byte() { return this.#advance(BYTE, 'toString'); }
+    set skip(size) { this.#skip(size, BYTE); }
+}
+
+class Subclass extends Reader {
+    get word() { return this.byte + this.byte; }
+}
+
+export function run(skip) {
+    const reader = new Subclass(skip);
+    reader.skip = skip;
+    return [reader.byte, reader.word, reader.position, reader.read];
+}`;
+
+    const code = await expectSameBehavior(source, [
+        ['run', 4],
+        ['run', -1]
+    ]);
+    expect(code).not.toContain('#advance');
+    expect(code).not.toContain('#skip');
+});
+
 /** A module's constants, functions and method names, which callers pass */
 const PRELUDE = `
 export const log = [];
@@ -217,10 +298,14 @@ property.prop([
 ])(
     'behaves the same for any expression of the parameters, in each specialization',
     async (body, specializations, inputs) => {
-        const callers = specializations.map(
-            ([constant, fn, method], index) =>
-                `export function caller${index}(a, b) { return helper(a, b, ${constant}, ${fn}, '${method}'); }`
-        );
+        // Each caller as a function, or as a class's static method, in turn
+        const callers = specializations.map(([constant, fn, method], index) => {
+            const call = `return helper(a, b, ${constant}, ${fn}, '${method}');`;
+            return index % 2 === 0
+                ? `export function caller${index}(a, b) { ${call} }`
+                : `class Caller${index} { static call(a, b) { ${call} } }
+export const caller${index} = (a, b) => Caller${index}.call(a, b);`;
+        });
         const source = `${PRELUDE}
 /* @inline */
 function helper(a, b, k, f, m) { log.push(a); return ${body}; }

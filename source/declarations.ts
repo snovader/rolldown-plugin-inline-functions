@@ -1,7 +1,7 @@
 import type { ESTree } from 'rolldown/utils';
 import type { Node } from './syntax.ts';
 
-/** A function or method that can forward to an `@inline` one, or be one */
+/** A function or method that `@inline` can mark */
 export interface Declaration {
     /** Where the declaration starts, which a marker's comment precedes */
     start: number;
@@ -16,25 +16,35 @@ export interface Declaration {
 }
 
 /**
- * The functions and methods that can call one another by name: a module's
- * functions, or a class's instance methods
+ * What can call one another by name: a module's functions, or a class's
+ * instance methods
  */
 export interface Scope {
     /** What the names are visible in: the program, or the class's body */
     root: Node;
     declarations: Declaration[];
+    /**
+     * The functions that a copy of a declaration's body can replace the body
+     * of: the declarations, and others whose bodies run the same.
+     */
+    callers: ESTree.Function[];
 }
 
 /** Keep private names local to their class, and module functions to their module. */
 export function scopes(program: ESTree.Program): Scope[] {
     const functions: Declaration[] = [];
-    const all: Scope[] = [{ root: program, declarations: functions }];
+    const callers: ESTree.Function[] = [];
+    const all: Scope[] = [{ root: program, declarations: functions, callers }];
+    // A class's body is strict, and a script's function isn't, so a copy of
+    // one could run differently in the other
+    const strict = program.sourceType === 'module';
 
     for (const statement of program.body) {
         const exported = statement.type === 'ExportNamedDeclaration';
         const node = exported ? statement.declaration : statement;
 
         if (node?.type === 'FunctionDeclaration') {
+            callers.push(node);
             functions.push({
                 start: statement.start,
                 end: statement.end,
@@ -42,24 +52,36 @@ export function scopes(program: ESTree.Program): Scope[] {
                 name: exported ? undefined : node.id?.name
             });
         } else if (node?.type === 'ClassDeclaration') {
-            all.push({ root: node.body, declarations: methods(node.body) });
+            const members = methodsOf(node.body);
+            all.push(classScope(node.body, members));
+            // A function reads no `this`, so any method can run its body
+            if (strict) {
+                callers.push(...members.map(member => member.value));
+            }
         }
     }
     return all;
 }
 
-function methods(body: ESTree.ClassBody): Declaration[] {
-    const declarations: Declaration[] = [];
-    for (const member of body.body) {
-        if (
-            member.type !== 'MethodDefinition' ||
-            member.static ||
-            member.kind !== 'method'
-        ) {
-            continue;
-        }
+function methodsOf(body: ESTree.ClassBody): ESTree.MethodDefinition[] {
+    return body.body.filter(
+        (member): member is ESTree.MethodDefinition =>
+            member.type === 'MethodDefinition'
+    );
+}
 
-        declarations.push({
+/**
+ * A private method's body reads the instance as `this`, as its class's other
+ * methods, accessors and constructor do, and its static methods don't.
+ */
+function classScope(
+    body: ESTree.ClassBody,
+    members: ESTree.MethodDefinition[]
+): Scope {
+    const instance = members.filter(member => !member.static);
+    const declarations = instance
+        .filter(member => member.kind === 'method')
+        .map((member): Declaration => ({
             start: member.start,
             end: member.end,
             fn: member.value,
@@ -67,9 +89,13 @@ function methods(body: ESTree.ClassBody): Declaration[] {
                 member.key.type === 'PrivateIdentifier'
                     ? '#' + member.key.name
                     : undefined
-        });
-    }
-    return declarations;
+        }));
+
+    return {
+        root: body,
+        declarations,
+        callers: instance.map(member => member.value)
+    };
 }
 
 /**

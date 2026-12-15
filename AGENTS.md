@@ -115,6 +115,13 @@ them: the author does.
   with an error that names the function or parameter and what was expected. It
   never leaves an annotated function in place silently, and never emits code
   whose behavior differs from the source's.
+- A scope's `callers`, of `declarations.ts`, are the functions whose bodies a
+  copy can replace: for a marked function, the module's functions and the
+  methods of its classes, since the function reads no `this`; for a marked
+  private method, the class's instance methods, accessors and constructor, which
+  read the same `this`. Before adding a kind of caller, find what a body would
+  read differently there. A static method's `this` is the class, and a script's
+  function isn't strict as a class's body is, so neither is a caller.
 - The function that an annotation marks, and every reference to it, is gone from
   the output. A reference that wasn't expanded is an error, since a private name
   would no longer parse, and an ordinary one could resolve to a global.
