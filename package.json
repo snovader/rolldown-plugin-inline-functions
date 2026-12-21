@@ -67,10 +67,10 @@
     "rolldown": "^1.0.0"
   },
   "devDependencies": {
-    "@snovader/benk": "^0.1.0",
+    "@snovader/benk": "^0.2.0",
     "@snovader/node-hooks": "^0.4.0",
     "@snovader/oxc-config": "^0.6.0",
-    "@snovader/pack": "^0.1.0",
+    "@snovader/pack": "^0.2.0",
     "@snovader/tsconfig": "^0.2.0",
     "@types/node": "^26.6.12",
     "fast-check": "^4.11.0",
