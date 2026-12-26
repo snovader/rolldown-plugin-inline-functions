@@ -20,7 +20,7 @@ import {
 import { shadowedRanges } from './shadows.ts';
 import { assemble, type Edit, type SourceMap } from './source-map.ts';
 import { template, type Context, type Inlined } from './specialization.ts';
-import { roleOf, walkOwn, walkValues, type Node } from './syntax.ts';
+import { roleOf, walk, walkOwn, walkValues, type Node } from './syntax.ts';
 
 /** A module's transformed code, and the map from it to the module's source */
 export interface Transformed {
@@ -152,7 +152,11 @@ export function inline(
             markers.delete(declaration.start);
         }
     }
-    for (const { mark, start } of markers.values()) {
+    for (const [target, { mark, start }] of markers) {
+        const overloaded = overloadAt(program, target);
+        if (overloaded != null) {
+            throw new InlineError(overloadMessage(mark, overloaded), start);
+        }
         throw new InlineError(
             mark === 'inline'
                 ? 'Expected a function declared in the module or a private instance method after @inline'
@@ -163,6 +167,42 @@ export function inline(
 
     expandMarked(module, inlined, new Map());
     return assemble(code, id, module.edits);
+}
+
+/** What a mark before an overload signature gets, which has no body to apply it to */
+function overloadMessage(mark: Mark, name: string): string {
+    return `Expected @${mark} before the implementation of ${name}, after its overload signatures`;
+}
+
+/**
+ * The name of the function that has an overload signature at `offset`, where
+ * a mark finds no declaration: the implementation is the one after it. Walks
+ * the module, for an error alone.
+ */
+function overloadAt(
+    program: ESTree.Program,
+    offset: number
+): string | undefined {
+    let name: string | undefined;
+    walk(program, node => {
+        if (name != null || node.start > offset || node.end <= offset) {
+            return false;
+        }
+        if (node.start !== offset) {
+            return;
+        }
+
+        const declared =
+            node.type === 'ExportNamedDeclaration' ||
+            node.type === 'ExportDefaultDeclaration'
+                ? node.declaration
+                : node;
+        // `declare function` has no implementation to mark instead
+        if (declared?.type === 'TSDeclareFunction' && !declared.declare) {
+            name = declared.id?.name;
+        }
+    });
+    return name;
 }
 
 /**
@@ -321,7 +361,11 @@ function bodyOf(name: string, fn: ESTree.Function): ESTree.FunctionBody {
 
 /** A marked function as what its callers get a copy of, if it can be copied */
 function inlinedOf(name: string, fn: ESTree.Function): Inlined {
-    if (fn.async || fn.generator || fn.body == null) {
+    // A private method's overload signature is a method without a body
+    if (fn.body == null) {
+        throw new InlineError(overloadMessage('inline', name), fn.start);
+    }
+    if (fn.async || fn.generator) {
         throw new InlineError(
             `Expected a synchronous body for ${name}`,
             fn.start
