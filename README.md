@@ -81,10 +81,13 @@ export { doubled, tripled };
 ## What it inlines
 
 Mark a function with a comment that says only `@inline`, as `/* @inline */` or
-`// @inline`, right before it. A marked function is a function declared in a
-module, or a private instance method, as `#read()`. It is synchronous, and its
-parameters are plain names. A function that the module exports where it declares
-it is inlined [across modules](#across-modules).
+`// @inline`, right before it. A doc comment that says only that, as
+`/** @inline */`, marks a function too. Before a type it's left alone, since a
+documentation tool can have a tag of that name for types. A comment that says
+more, such as a doc comment with a description, is no mark. A marked function is
+a function declared in a module, or a private instance method, as `#read()`. It
+is synchronous, and its parameters are plain names. A function that the module
+exports where it declares it is inlined [across modules](#across-modules).
 
 A caller of a marked function can be another function in the module or a method,
 accessor or constructor of a class declared there. A caller of a marked private
@@ -220,10 +223,10 @@ so its body may use anything of its own module, exported or not. The rules of
 A minifier folds a function with one call into its caller, often as a function
 expression that the caller creates each time it runs. Terser, SWC and oxc-minify
 leave a function alone at a call that has a `/* @__NOINLINE__ */` comment. Mark
-a function with `/* @noinline */` or `// @noinline`, and the plugin writes that
-comment before each call of it in the bundle, as before `assertReadable()`
-above. The users of an unminified bundle then get the function out of line
-without changing their minifier's settings.
+a function with `/* @noinline */`, `// @noinline` or `/** @noinline */`, and the
+plugin writes that comment before each call of it in the bundle, as before
+`assertReadable()` above. The users of an unminified bundle then get the
+function out of line without changing their minifier's settings.
 
 A marked function is a function declared in a module, exported or not. Its calls
 are annotated wherever they are in its chunk, in other modules too, and in each

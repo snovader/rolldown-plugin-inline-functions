@@ -149,8 +149,12 @@ them: the author does.
   local of the same name is the local's: `shadowedRanges()`, of `shadows.ts`,
   finds where a chunk declares a name again. A range is never wider than the
   local's scope, and a declaration that it doesn't know gets none, so that a
-  reference to the marked function is never taken for a local's. A caller inside
-  such a range fails the build.
+  reference to the marked function is never taken for a local's. A caller whose
+  one call is of its own parameter, or of its class, by that name is no caller:
+  `expand()` leaves it alone.
+- A comment is a mark only if it says nothing else, as a line, a block or a doc
+  comment. A doc comment before a type is left alone, where another comment
+  fails the build: TypeDoc has an `@inline` tag for types.
 - `@noinline` writes `/* @__NOINLINE__ */` before each call of the function by
   its name. The comment changes nothing that runs, so the plugin doesn't resolve
   which function a name means there: a call of a local with the same name gets

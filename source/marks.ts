@@ -14,7 +14,15 @@ export type Mark = 'inline' | 'noinline';
 export interface Marker {
     mark: Mark;
     start: number;
+    /**
+     * Whether it's a doc comment, as `/** @inline *\/`. A documentation tool
+     * can have a tag of the same name for a type, which is no mark.
+     */
+    doc: boolean;
 }
+
+/** The `*` that a doc comment starts with, and that starts each of its lines */
+const DOC_MARGIN = /^\s*\*+/gm;
 
 const MARKS: Record<string, Mark | undefined> = {
     '@inline': 'inline',
@@ -23,7 +31,8 @@ const MARKS: Record<string, Mark | undefined> = {
 
 /**
  * A module's marker comments, each by the offset of what follows it. A comment
- * marks only what it says alone, as `/* @inline *\/` or `// @noinline`.
+ * marks only what it says alone, as `/* @inline *\/` or `// @noinline`, or as
+ * a doc comment, `/** @inline *\/`, whose lines can each start with `*`.
  */
 export function markersOf(
     code: string,
@@ -32,7 +41,11 @@ export function markersOf(
     const markers = new Map<number, Marker>();
     const starts = new Set<number>();
     for (const comment of comments) {
-        const mark = MARKS[comment.value.trim()];
+        const doc = comment.type === 'Block' && comment.value.startsWith('*');
+        const said = doc
+            ? comment.value.replaceAll(DOC_MARGIN, '')
+            : comment.value;
+        const mark = MARKS[said.trim()];
         if (mark == null) {
             continue;
         }
@@ -45,7 +58,7 @@ export function markersOf(
         }
         const target = comment.end + code.slice(comment.end).search(/\S/);
         starts.add(target);
-        markers.set(target, { mark, start: comment.start });
+        markers.set(target, { mark, start: comment.start, doc });
     }
     return markers;
 }

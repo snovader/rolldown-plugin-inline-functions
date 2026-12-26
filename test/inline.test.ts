@@ -278,6 +278,18 @@ export function scaled(value) { return scale(value, SIZE); }`);
         expect(inline(source, 'kept.js').code).toBe(`${carried}\n    return value;\n}\nkeep(1);`);
     });
 
+    it('reads a mark in a doc comment that says nothing else', () => {
+        const source = `/** @inline */
+function scale(value, size) { return value * size; }
+/**
+ * @noinline
+ */
+export function scaled(value) { return scale(value, SIZE); }`;
+
+        expect(inline(source, 'scales.js').code).toBe(`;
+export function scaled(value) { "inline-functions:noinline"; return value * SIZE; }`);
+    });
+
     it('leaves the calls of a @noinline function to the chunk', () => {
         const source = `/* @noinline */
 function keep(value: number): number { return value; }

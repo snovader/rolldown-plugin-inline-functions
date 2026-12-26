@@ -332,13 +332,22 @@ export { boxed };`,
         expect(() => transformed(code)).toThrow(/Unsupported reference to @inline function scale/);
     });
 
-    it('is rejected for a caller that declares its name again', () => {
-        const code = `function scale(scale, size) {\n\t${INLINE}\n\treturn scale * size;\n}
-function scaled(scale, size) { return scale(scale, size); }`;
-        expect(() => transformed(code)).toThrow(
-            /Unsupported call of @inline function scale: its caller declares the name again/
-        );
-    });
+    it.each([
+        ['function each(scale, size) { return scale(scale, size); }'],
+        ['function each(list, scale = String) { return scale(list); }'],
+        ['var Each = class scale { of(value, size) { return scale(value, size); } };'],
+        ['var Each = class { of(value, { scale }) { return scale(value, 2); } };']
+    ] as const)(
+        'leaves a function alone whose whole body calls a local of its name, in %s',
+        rest => {
+            const code = transformed(
+                scaledChunk(`${rest}\nfunction scaled(value) { return scale(value, 2); }`)
+            );
+
+            expect(code).toContain(rest);
+            expect(code).toContain('return (value + OFFSET) * 2;');
+        }
+    );
 
     it.each([
         ['const root = (0, eval)("this");'],

@@ -1,5 +1,6 @@
 import { parseSync, type ESTree, type ParseResult } from 'rolldown/utils';
 import {
+    addBoundNames,
     moduleBindings,
     scopes,
     type Bindings,
@@ -20,7 +21,14 @@ import {
 import { shadowedRanges } from './shadows.ts';
 import { assemble, type Edit, type SourceMap } from './source-map.ts';
 import { template, type Context, type Inlined } from './specialization.ts';
-import { roleOf, walk, walkOwn, walkValues, type Node } from './syntax.ts';
+import {
+    isType,
+    roleOf,
+    walk,
+    walkOwn,
+    walkValues,
+    type Node
+} from './syntax.ts';
 
 /** A module's transformed code, and the map from it to the module's source */
 export interface Transformed {
@@ -152,10 +160,16 @@ export function inline(
             markers.delete(declaration.start);
         }
     }
-    for (const [target, { mark, start }] of markers) {
-        const overloaded = overloadAt(program, target);
-        if (overloaded != null) {
-            throw new InlineError(overloadMessage(mark, overloaded), start);
+    for (const [target, { mark, start, doc }] of markers) {
+        const declared = declaredAt(program, target);
+        // A documentation tool's tag for a type, of the same name as a mark
+        if (doc && declared != null && isType(declared)) {
+            continue;
+        }
+        // `declare function` has no implementation to mark instead
+        if (declared?.type === 'TSDeclareFunction' && !declared.declare) {
+            const name = declared.id?.name ?? 'the function';
+            throw new InlineError(overloadMessage(mark, name), start);
         }
         throw new InlineError(
             mark === 'inline'
@@ -175,34 +189,27 @@ function overloadMessage(mark: Mark, name: string): string {
 }
 
 /**
- * The name of the function that has an overload signature at `offset`, where
- * a mark finds no declaration: the implementation is the one after it. Walks
- * the module, for an error alone.
+ * What the statement at `offset` declares, or the statement itself, where a
+ * mark found no function: a type, or an overload signature, whose
+ * implementation is the one after it. Walks the module, for an error alone.
  */
-function overloadAt(
-    program: ESTree.Program,
-    offset: number
-): string | undefined {
-    let name: string | undefined;
+function declaredAt(program: ESTree.Program, offset: number): Node | undefined {
+    let declared: Node | undefined;
     walk(program, node => {
-        if (name != null || node.start > offset || node.end <= offset) {
+        if (declared != null || node.start > offset || node.end <= offset) {
             return false;
         }
         if (node.start !== offset) {
             return;
         }
 
-        const declared =
+        const exports =
             node.type === 'ExportNamedDeclaration' ||
-            node.type === 'ExportDefaultDeclaration'
-                ? node.declaration
-                : node;
-        // `declare function` has no implementation to mark instead
-        if (declared?.type === 'TSDeclareFunction' && !declared.declare) {
-            name = declared.id?.name;
-        }
+            node.type === 'ExportDefaultDeclaration';
+        declared = (exports ? node.declaration : null) ?? node;
+        return false;
     });
-    return name;
+    return declared;
 }
 
 /**
@@ -473,6 +480,10 @@ function expand(
         if (caller === fn) {
             continue;
         }
+        // The code of another module, which calls a local of the same name
+        if (module.chunk && declaresName(forward, name)) {
+            continue;
+        }
 
         if (module.marked.has(caller)) {
             throw new InlineError(
@@ -507,6 +518,22 @@ function expand(
     }
 
     return calls;
+}
+
+/**
+ * Whether a caller's call by `name` is of its own parameter, or of its class:
+ * the two that can have the name between a chunk's top level and a body that
+ * is one call
+ */
+function declaresName({ fn, className }: Caller, name: string): boolean {
+    if (className === name) {
+        return true;
+    }
+    const bound = new Set<string>();
+    for (const param of fn.params) {
+        addBoundNames(param, bound);
+    }
+    return bound.has(name);
 }
 
 /**
@@ -763,12 +790,6 @@ function checkReferences(
                 new Set(byName.keys())
             );
             if (isWithin(node, found.shadows.get(name!))) {
-                if (calls.has(node)) {
-                    throw new InlineError(
-                        `Unsupported call of @inline function ${name}: its caller declares the name again`,
-                        node.start
-                    );
-                }
                 continue;
             }
         }
