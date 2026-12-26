@@ -13,6 +13,12 @@ export interface Declaration {
      * inlined.
      */
     name?: string;
+    /**
+     * The name of a function that the module exports where it declares it,
+     * which other modules can call. Rolldown gives every call of it one name
+     * in a chunk, so its marks are applied there.
+     */
+    exported?: string;
 }
 
 interface Caller {
@@ -36,8 +42,13 @@ export interface Scope {
     callers: Caller[];
 }
 
-/** Keep private names local to their class, and module functions to their module. */
-export function scopes(program: ESTree.Program): Scope[] {
+/**
+ * Keep private names local to their class, and module functions to their
+ * module. In a chunk, which `chunk` says that the program is, Rolldown has
+ * written each class as `var Name = class { … }`, and exports no function
+ * where it's declared.
+ */
+export function scopes(program: ESTree.Program, chunk = false): Scope[] {
     const functions: Declaration[] = [];
     const callers: Caller[] = [];
     const all: Scope[] = [{ root: program, declarations: functions, callers }];
@@ -45,8 +56,21 @@ export function scopes(program: ESTree.Program): Scope[] {
     // one could run differently in the other
     const strict = program.sourceType === 'module';
 
+    // A function reads no `this`, so any method can run its body
+    const addClass = (node: ESTree.Class): void => {
+        const members = methodsOf(node.body);
+        all.push(classScope(node.body, members));
+        if (strict) {
+            for (const member of members) {
+                callers.push({ fn: member.value, className: node.id?.name });
+            }
+        }
+    };
+
     for (const statement of program.body) {
-        const exported = statement.type === 'ExportNamedDeclaration';
+        const exported =
+            statement.type === 'ExportNamedDeclaration' ||
+            statement.type === 'ExportDefaultDeclaration';
         const node = exported ? statement.declaration : statement;
 
         if (node?.type === 'FunctionDeclaration') {
@@ -55,18 +79,15 @@ export function scopes(program: ESTree.Program): Scope[] {
                 start: statement.start,
                 end: statement.end,
                 fn: node,
-                name: exported ? undefined : node.id?.name
+                name: exported ? undefined : node.id?.name,
+                exported: exported ? node.id?.name : undefined
             });
         } else if (node?.type === 'ClassDeclaration') {
-            const members = methodsOf(node.body);
-            all.push(classScope(node.body, members));
-            // A function reads no `this`, so any method can run its body
-            if (strict) {
-                for (const member of members) {
-                    callers.push({
-                        fn: member.value,
-                        className: node.id?.name
-                    });
+            addClass(node);
+        } else if (chunk && node?.type === 'VariableDeclaration') {
+            for (const { init } of node.declarations) {
+                if (init?.type === 'ClassExpression') {
+                    addClass(init);
                 }
             }
         }

@@ -1,4 +1,4 @@
-import { parseSync, type ESTree } from 'rolldown/utils';
+import { parseSync, type ESTree, type ParseResult } from 'rolldown/utils';
 import {
     moduleBindings,
     scopes,
@@ -7,6 +7,7 @@ import {
     type Scope
 } from './declarations.ts';
 import { InlineError } from './errors.ts';
+import { carrierEdits, carrierIn, markersOf } from './marks.ts';
 import { assemble, type Edit, type SourceMap } from './source-map.ts';
 import { template, type Context, type Inlined } from './specialization.ts';
 import { roleOf, walkOwn, walkValues, type Node } from './syntax.ts';
@@ -31,8 +32,8 @@ export interface InlineOptions {
     checkReceiver?: boolean;
 }
 
-/** What the expansions of one module share */
-interface Module {
+/** What the expansions of one module, or of one chunk, share */
+export interface Module {
     code: string;
     edits: Edit[];
     /** The functions that `@inline` marks */
@@ -40,11 +41,44 @@ interface Module {
     bindings: Bindings;
     checkInitialized: boolean;
     checkReceiver: boolean;
+    /**
+     * Whether the code is a chunk that Rolldown wrote, rather than a module's
+     * source: a caller may then pass a literal, and nothing has to stay where
+     * a function was.
+     */
+    chunk: boolean;
+    /** For a function of a chunk, the edits that each copy of its body gets */
+    bodyEdits: Map<ESTree.Function, Edit[]>;
+}
+
+/** A function that `@inline` marks, to expand and remove */
+export interface Marked {
+    scope: Scope;
+    declaration: Declaration;
+    /** Where what's removed starts: the marker's comment, or the declaration */
+    start: number;
+}
+
+/** A module's or a chunk's syntax tree, with its comments */
+export function parse(
+    id: string,
+    code: string,
+    sourceType?: 'module' | 'script'
+): Pick<ParseResult, 'program' | 'comments'> {
+    const options = sourceType ? ({ lang: 'js', sourceType } as const) : null;
+    const { program, comments, errors } = parseSync(id, code, options);
+    if (errors.length > 0) {
+        throw new InlineError(errors[0].message, errors[0].labels.at(0)?.start);
+    }
+    return { program, comments };
 }
 
 /**
  * Expand the `@inline` functions of one module into their callers, and remove
- * them. Throws an `InlineError` for a use that it can't expand safely.
+ * them. A function that the module exports can have callers in other modules,
+ * and a `@noinline` function's calls get their comment in the chunk: either
+ * gets a directive that carries its mark there, for `inlineChunk()`. Throws
+ * an `InlineError` for a use that it can't expand safely.
  */
 export function inline(
     code: string,
@@ -52,18 +86,8 @@ export function inline(
     { checkInitialized = true, checkReceiver = true }: InlineOptions = {}
 ): Transformed {
     // The transform hook's AST lacks the comments that mark the functions.
-    const { program, comments, errors } = parseSync(id, code);
-    if (errors.length > 0) {
-        throw new InlineError(errors[0].message, errors[0].labels.at(0)?.start);
-    }
-
-    const markers = new Map<number, number>();
-    for (const comment of comments) {
-        if (comment.value.trim() === '@inline') {
-            const start = comment.end + code.slice(comment.end).search(/\S/);
-            markers.set(start, comment.start);
-        }
-    }
+    const { program, comments } = parse(id, code);
+    const markers = markersOf(code, comments);
 
     const all = scopes(program);
     const module: Module = {
@@ -72,29 +96,66 @@ export function inline(
         marked: new Set(),
         bindings: moduleBindings(program),
         checkInitialized,
-        checkReceiver
+        checkReceiver,
+        chunk: false,
+        bodyEdits: new Map()
     };
-    const inlined: Array<[Scope, Declaration, number]> = [];
+    const inlined: Marked[] = [];
     for (const scope of all) {
         for (const declaration of scope.declarations) {
             const marker = markers.get(declaration.start);
-            if (marker != null && declaration.name != null) {
-                markers.delete(declaration.start);
-                module.marked.add(declaration.fn);
-                inlined.push([scope, declaration, marker]);
+            if (marker == null) {
+                continue;
             }
+
+            const { fn, name, exported } = declaration;
+            if (marker.mark === 'inline' && name != null) {
+                module.marked.add(fn);
+                inlined.push({ scope, declaration, start: marker.start });
+            } else if (
+                exported != null ||
+                (marker.mark === 'noinline' && name != null && scope === all[0])
+            ) {
+                // An exported function is checked here, where an error names
+                // the source, as far as the function alone can be
+                const body =
+                    marker.mark === 'inline'
+                        ? inlinedOf(exported!, fn).body
+                        : bodyOf(name ?? exported!, fn);
+                module.edits.push(
+                    ...carrierEdits(code, marker, declaration.start, body)
+                );
+            } else {
+                continue;
+            }
+            markers.delete(declaration.start);
         }
     }
-    for (const marker of markers.values()) {
+    for (const { mark, start } of markers.values()) {
         throw new InlineError(
-            'Expected a local function or private instance method after @inline',
-            marker
+            mark === 'inline'
+                ? 'Expected a function declared in the module or a private instance method after @inline'
+                : 'Expected a function declared in the module after @noinline',
+            start
         );
     }
 
-    const references = new Map<Scope, References>();
+    expandMarked(module, inlined, new Map());
+    return assemble(code, id, module.edits);
+}
+
+/**
+ * Expands each marked function into its callers, checks that no other
+ * reference to it is left, and removes it. `references` holds what's already
+ * been found for a scope, and gets the rest.
+ */
+export function expandMarked(
+    module: Module,
+    inlined: Marked[],
+    references: Map<Scope, References>
+): void {
     const branded = new Set<Scope>();
-    for (const [scope, declaration, marker] of inlined) {
+    for (const { scope, declaration, start } of inlined) {
         let found = references.get(scope);
         if (found == null) {
             found = referencesIn(scope);
@@ -103,7 +164,7 @@ export function inline(
 
         const brand = module.checkReceiver ? found.brand : undefined;
         const calls = expand(module, scope, declaration, brand);
-        checkReferences(declaration, found, calls);
+        checkReferences(module, declaration, found, calls);
 
         // The copies of a class's methods share one brand, which the first
         // marked method leaves in its place. A method without a copy leaves it
@@ -114,10 +175,11 @@ export function inline(
             branded.add(scope);
         }
         module.edits.push(
-            removal(marker, declaration, declaresBrand ? brand : undefined)
+            module.chunk
+                ? chunkRemoval(module.code, declaration)
+                : removal(start, declaration, declaresBrand ? brand : undefined)
         );
     }
-    return assemble(code, id, module.edits);
 }
 
 /**
@@ -140,18 +202,52 @@ function removal(
 }
 
 /**
- * Replace the body of each caller of `declaration` with a copy of its body,
- * which reads `brand` first if it's given. Returns the callees of the calls
- * that it expanded.
+ * In a chunk, Rolldown ends each statement with a semicolon or a brace, so
+ * nothing can continue into what follows a removed function, and a module has
+ * no directive but "use strict", which it doesn't need. The function's lines
+ * go with it.
  */
-function expand(
-    module: Module,
-    scope: Scope,
-    declaration: Declaration,
-    brand: string | undefined
-): Set<Node> {
-    const { fn } = declaration;
-    const name = declaration.name!;
+function chunkRemoval(code: string, declaration: Declaration): Edit {
+    const before = code.slice(0, declaration.start).trimEnd();
+    const closed = before === '' || /[;}]$/.test(before);
+
+    return {
+        ...linesOf(code, declaration.start, declaration.end),
+        pieces: closed
+            ? []
+            : [{ text: ';', origin: declaration.start, verbatim: false }]
+    };
+}
+
+/**
+ * The range from `start` to `end`, with the lines that it's on if nothing
+ * else is on them, so that removing it leaves no blank line
+ */
+export function linesOf(
+    code: string,
+    start: number,
+    end: number
+): { start: number; end: number } {
+    const lineStart = code.lastIndexOf('\n', start - 1) + 1;
+    const newline = code.indexOf('\n', end);
+    const lineEnd = newline < 0 ? code.length : newline + 1;
+
+    const alone =
+        code.slice(lineStart, start).trim() === '' &&
+        code.slice(end, lineEnd).trim() === '';
+    return alone ? { start: lineStart, end: lineEnd } : { start, end };
+}
+
+/** The body of a function that has one, as a declaration in an overload hasn't */
+function bodyOf(name: string, fn: ESTree.Function): ESTree.FunctionBody {
+    if (fn.body == null) {
+        throw new InlineError(`Expected a body for ${name}`, fn.start);
+    }
+    return fn.body;
+}
+
+/** A marked function as what its callers get a copy of, if it can be copied */
+function inlinedOf(name: string, fn: ESTree.Function): Inlined {
     if (fn.async || fn.generator || fn.body == null) {
         throw new InlineError(
             `Expected a synchronous body for ${name}`,
@@ -170,22 +266,44 @@ function expand(
     });
     const inlined: Inlined = { name, body: fn.body, params };
     checkBody(inlined);
+    return inlined;
+}
+
+/**
+ * Replace the body of each caller of `declaration` with a copy of its body,
+ * which reads `brand` first if it's given. Returns the callees of the calls
+ * that it expanded.
+ */
+function expand(
+    module: Module,
+    scope: Scope,
+    declaration: Declaration,
+    brand: string | undefined
+): Set<Node> {
+    const { fn } = declaration;
+    const name = declaration.name!;
+    const inlined = inlinedOf(name, fn);
 
     const context: Context = {
         bindings: module.bindings,
         checkInitialized: module.checkInitialized,
-        brand
+        brand,
+        literals: module.chunk,
+        bodyEdits: module.bodyEdits.get(fn)
     };
     const expandInto = template(module.code, inlined, context);
 
     const calls = new Set<Node>();
     for (const { fn: caller, className } of scope.callers) {
         const body = caller.body;
-        if (caller === fn || body == null || body.body.length !== 1) {
+        if (caller === fn || body == null) {
+            continue;
+        }
+        const statement = onlyStatement(body, module.marked.has(caller));
+        if (statement == null) {
             continue;
         }
 
-        const statement = body.body[0];
         const call =
             statement.type === 'ReturnStatement'
                 ? statement.argument
@@ -204,7 +322,10 @@ function expand(
                 call.start
             );
         }
-        if (statement.type === 'ExpressionStatement' && returnsValue(fn.body)) {
+        if (
+            statement.type === 'ExpressionStatement' &&
+            returnsValue(inlined.body)
+        ) {
             throw new InlineError(
                 `Expected a return of ${name}(), which returns a value`,
                 statement.start
@@ -220,6 +341,27 @@ function expand(
     }
 
     return calls;
+}
+
+/**
+ * The statement that a body consists of, if it's one. In a chunk, a `marked`
+ * function's body has its carrier before it. Called for each caller of each
+ * marked function, so it copies nothing.
+ */
+function onlyStatement(
+    body: ESTree.FunctionBody,
+    marked: boolean
+): ESTree.FunctionBody['body'][number] | undefined {
+    const statements = body.body;
+    if (statements.length === 1) {
+        return statements[0];
+    }
+
+    const carried =
+        marked &&
+        statements.length === 2 &&
+        carrierIn(body)?.directive === statements[0];
+    return carried ? statements[1] : undefined;
 }
 
 /** The name that a call's callee refers to a function or private method by */
@@ -313,14 +455,19 @@ function returnsValue(body: ESTree.FunctionBody): boolean {
     return found;
 }
 
-/** A reference to a function by its name, and the node that holds it */
-interface Reference {
+/**
+ * A reference to a function by its name, the node that holds it, in its
+ * property `key`, and that node's own holder
+ */
+export interface Reference {
     node: Node;
     parent: Node | null;
+    key: string;
+    grandparent: Node | null;
 }
 
 /** What one walk of a scope finds for all of its `@inline` functions */
-interface References {
+export interface References {
     /** The references to each function that the scope declares with a name */
     byName: Map<string, Reference[]>;
     /** Where the scope first uses `eval`, which could name any of them */
@@ -335,9 +482,13 @@ interface References {
 /**
  * Finds the references to a scope's named functions in one walk of the scope,
  * rather than in one for each `@inline` function. A property or a label of
- * the same name refers to nothing, and is left out.
+ * the same name refers to nothing, and is left out. With `names`, it finds
+ * the references to those too, which a chunk's nested functions can have.
  */
-function referencesIn(scope: Scope): References {
+export function referencesIn(
+    scope: Scope,
+    names: Iterable<string> = []
+): References {
     const byName = new Map<string, Reference[]>();
     const references: References = { byName };
     const privateNames =
@@ -347,11 +498,16 @@ function referencesIn(scope: Scope): References {
             byName.set(name, []);
         }
     }
+    for (const name of names) {
+        byName.set(name, []);
+    }
 
     walkValues(scope.root, (node, parent, key, grandparent) => {
         if (node.type === 'PrivateIdentifier') {
             privateNames?.add(node.name);
-            byName.get('#' + node.name)?.push({ node, parent });
+            byName
+                .get('#' + node.name)
+                ?.push({ node, parent, key, grandparent });
         } else if (
             node.type === 'Identifier' ||
             node.type === 'JSXIdentifier'
@@ -362,7 +518,7 @@ function referencesIn(scope: Scope): References {
             if (node.name === 'eval') {
                 references.evalAt ??= node.start;
             }
-            byName.get(node.name)?.push({ node, parent });
+            byName.get(node.name)?.push({ node, parent, key, grandparent });
         }
     });
 
@@ -392,6 +548,7 @@ function unusedPrivateName(taken: Set<string>): string {
  * elsewhere counts too, since the plugin doesn't resolve which a call means.
  */
 function checkReferences(
+    { chunk }: Module,
     { fn, name }: Declaration,
     { byName, evalAt }: References,
     calls: Set<Node>
@@ -411,10 +568,22 @@ function checkReferences(
             continue;
         }
 
+        // What another chunk imports, or the bundle's users do
+        const exportedByChunk =
+            chunk &&
+            (parent?.type === 'ExportSpecifier' ||
+                parent?.type === 'ExportDefaultDeclaration');
+        if (exportedByChunk) {
+            throw new InlineError(
+                `Unsupported reference to @inline function ${name}: its chunk exports it, and it can only be inlined into callers in its own chunk`,
+                node.start
+            );
+        }
+
         const inside = node.start >= fn.start && node.end <= fn.end;
         const callers = name!.startsWith('#')
             ? "one of its class's instance methods, accessors or constructor"
-            : 'a function or method of its module';
+            : `a function or method of its ${chunk ? 'chunk' : 'module'}`;
         throw new InlineError(
             inside
                 ? `@inline function ${name} cannot refer to itself`

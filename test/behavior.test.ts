@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'hypotes';
 import { fc, it as property } from 'hypotes/fast-check';
 import { inline } from '#source/inline';
-import { expectSameBehavior, run, type Call } from '#test/modules';
+import { expectSameBehavior, expectSameChunkBehavior, run, type Call } from '#test/modules';
 
 it('computes the same with constants, functions and constructors in place', async () => {
     const source = `
@@ -276,6 +276,7 @@ const expression = fc.letrec<{ expression: string }>(tie => ({
         tie('expression').map(value => `({ k: ${value} }).k`),
         tie('expression').map(value => `(() => ${value})()`),
         tie('expression').map(value => `[${value}, k].length`),
+        tie('expression').map(value => `[${value}, k.constructor.name, -k, k ** 2]`),
         tie('expression').map(value => `\`\${${value}}\${k}\``),
         fc
             .tuple(tie('expression'), tie('expression'), tie('expression'))
@@ -321,6 +322,49 @@ ${callers.join('\n')}`;
         );
         const code = await expectSameBehavior(source, calls);
         expect(code).not.toContain('helper');
+    }
+);
+
+/** What a chunk's caller passes where a module's passed a constant */
+const LITERALS = ['0', '3', '-2.5', '7n', "'text'", 'true', 'null'];
+
+property.prop([
+    expression.expression,
+    fc.array(
+        fc.tuple(
+            fc.constantFrom(...LITERALS),
+            fc.constantFrom(...FUNCTIONS),
+            fc.constantFrom(...METHODS, 'not a name')
+        ),
+        { minLength: 1, maxLength: 3 }
+    ),
+    fc.array(fc.tuple(value, value), { minLength: 1, maxLength: 3 })
+])(
+    'behaves the same in a chunk, where a caller passes a literal',
+    async (body, specializations, inputs) => {
+        // Each caller as a function, or as a method of a class as Rolldown
+        // writes one, in turn
+        const callers = specializations.map(([literal, fn, method], index) => {
+            const call = `return helper(a, b, ${literal}, ${fn}, "${method}");`;
+            return index % 2 === 0
+                ? `function caller${index}(a, b) { ${call} }`
+                : `var Caller${index} = class { call(a, b) { ${call} } };
+const caller${index} = (a, b) => new Caller${index}().call(a, b);`;
+        });
+        const names = specializations.map((_, index) => `caller${index}`);
+        const source = `${PRELUDE.replace('export const log', 'const log')}
+function helper(a, b, k, f, m) {
+	"inline-functions:inline";
+	log.push(a);
+	return ${body};
+}
+${callers.join('\n')}
+export { log, ${names.join(', ')} };`;
+
+        const calls = names.flatMap(name => inputs.map((args): Call => [name, ...args]));
+        const code = await expectSameChunkBehavior(source, calls);
+        expect(code).not.toContain('helper');
+        expect(code).not.toContain('inline-functions');
     }
 );
 

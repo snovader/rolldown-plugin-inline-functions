@@ -241,3 +241,55 @@ const WORD = Math.max(2);`;
         expect(output).not.toContain('#inlineBrand');
     });
 });
+
+describe('a function whose mark is applied in the chunk', () => {
+    it('gets a directive for an exported @inline function, which stays', () => {
+        const source = `const OFFSET = 1;
+/* @inline */
+export function scale(value, size) { return (value + OFFSET) * size; }
+export function scaled(value) { return scale(value, SIZE); }`;
+
+        expect(inline(source, 'scales.js').code).toBe(`const OFFSET = 1;
+export function scale(value, size) { "inline-functions:inline"; return (value + OFFSET) * size; }
+export function scaled(value) { return scale(value, SIZE); }`);
+    });
+
+    it.each([
+        ['function keep(value) {', 'function keep(value) { "inline-functions:noinline";'],
+        [
+            'export function keep(value) {',
+            'export function keep(value) { "inline-functions:noinline";'
+        ],
+        [
+            'export default function keep(value) {',
+            'export default function keep(value) { "inline-functions:noinline";'
+        ],
+        [
+            'function keep(value) { "use strict"',
+            'function keep(value) { "use strict"; "inline-functions:noinline";'
+        ],
+        [
+            "function keep(value) { 'use strict'; 'other';",
+            "function keep(value) { 'use strict'; 'other'; \"inline-functions:noinline\";"
+        ]
+    ])('gets a directive for a @noinline function, in %s', (declaration, carried) => {
+        const source = `// @noinline\n${declaration}\n    return value;\n}\nkeep(1);`;
+        expect(inline(source, 'kept.js').code).toBe(`${carried}\n    return value;\n}\nkeep(1);`);
+    });
+
+    it('leaves the calls of a @noinline function to the chunk', () => {
+        const source = `/* @noinline */
+function keep(value: number): number { return value; }
+export const kept = keep(1);`;
+        expect(inline(source, 'kept.ts').code).toContain('export const kept = keep(1);');
+    });
+
+    it('copies a module function into a caller that is the default export', () => {
+        const source = `/* @inline */
+function scale(value, size) { return value * size; }
+export default function scaled(value) { return scale(value, SIZE); }`;
+        expect(inline(source, 'scales.js').code).toContain(
+            'export default function scaled(value) { return value * SIZE; }'
+        );
+    });
+});

@@ -10,8 +10,15 @@ function plainFunction(index: number): string {
 `;
 }
 
-/** An `@inline` function and its callers, which pass constants and functions */
-function markedFunction(index: number): string {
+/** Which comment marks a generated module's functions */
+export type Mark = 'inline' | 'noinline';
+
+/**
+ * A marked function and its callers, which pass constants and functions. An
+ * `@inline` function is copied into them in its module, and a `@noinline`
+ * function's calls get their comment in the chunk.
+ */
+function markedFunction(index: number, mark: Mark): string {
     const callers = Array.from(
         { length: CALLERS },
         (_, caller) =>
@@ -21,7 +28,7 @@ function markedFunction(index: number): string {
 `
     );
 
-    return `/* @inline */
+    return `/* @${mark} */
 function convert${index}(value: number, factor: number, round: (value: number) => number): number {
     const product = value * factor;
     return round(product) + factor;
@@ -41,13 +48,17 @@ function lineCount(code: string): number {
 
 /**
  * A TypeScript module of about `lines` lines, with `marked` functions that
- * `@inline` marks, each with its callers, among functions that it doesn't
- * mark. With none, the module doesn't mention `@inline`.
+ * `mark` marks, each with its callers, among functions that it doesn't
+ * mark. With none, the module doesn't mention a mark.
  */
-export function generateModule(lines: number, marked = 0): string {
+export function generateModule(
+    lines: number,
+    marked = 0,
+    mark: Mark = 'inline'
+): string {
     const parts = marked > 0 ? [CONSTANTS] : [];
     for (let index = 0; index < marked; index++) {
-        parts.push(markedFunction(index));
+        parts.push(markedFunction(index, mark));
     }
 
     let length = parts.reduce((sum, part) => sum + lineCount(part) + 1, 0);

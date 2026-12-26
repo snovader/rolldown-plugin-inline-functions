@@ -1,7 +1,13 @@
 import { SourceMap } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'hypotes';
-import { rolldown, type InputOptions, type OutputChunk } from 'rolldown';
+import { describe, expect, it } from 'hypotes';
+import {
+    rolldown,
+    type InputOptions,
+    type OutputChunk,
+    type OutputOptions,
+    type RollupLog
+} from 'rolldown';
 import {
     inlineFunctions,
     InlineError,
@@ -18,19 +24,29 @@ const COUNTED = fileURLToPath(new URL('fixtures/counted.ts', import.meta.url));
 const CHECKED = fileURLToPath(new URL('fixtures/checked.ts', import.meta.url));
 const UNUSED_ARGUMENT = fileURLToPath(new URL('fixtures/unused-argument.ts', import.meta.url));
 
+/** A module of `fixtures/cross-module`, whose functions other modules import */
+function crossModule(name: string): string {
+    return fileURLToPath(new URL(`fixtures/cross-module/${name}.ts`, import.meta.url));
+}
+
 /** The bundle that rolldown builds from `input` with the plugin, and `others` */
 async function bundle(
     input: string,
     options?: InlineFunctionsOptions,
-    others?: InputOptions
+    others?: InputOptions,
+    output?: OutputOptions
 ): Promise<OutputChunk> {
     const build = await rolldown({ ...others, input, plugins: [inlineFunctions(options)] });
     try {
         // The map without the comment that names its file, which Node
         // 24.13.1 fails to resolve from the `data:` URL that a test loads the
         // code by
-        const { output } = await build.generate({ format: 'esm', sourcemap: 'hidden' });
-        return output[0];
+        const { output: chunks } = await build.generate({
+            format: 'esm',
+            sourcemap: 'hidden',
+            ...output
+        });
+        return chunks[0];
     } finally {
         await build.close();
     }
@@ -199,4 +215,151 @@ it("fails with the error itself among the build's errors, with where it is", asy
     expect(error).toHaveProperty('loc.line', 5);
     expect(error).toHaveProperty('loc.column', 11);
     expect((error as { id: string }).id).toMatch(/uses-arguments\.ts$/);
+});
+
+describe('a marked function that another module imports', () => {
+    it.each([
+        ['by its name', 'named'],
+        ['by another name', 'renamed'],
+        ['in a namespace', 'namespace'],
+        ['through a re-export and `export *`', 'reexported']
+    ])('is inlined, and its calls annotated, where it is imported %s', async (_, name) => {
+        const { code } = await bundle(crossModule(name));
+
+        // The copy has the call that the function's body made
+        expect(code).not.toContain('scaled');
+        expect(code).toContain('/* @__NOINLINE__ */ checked(shifted(value))');
+        expect(code).toContain('/* @__NOINLINE__ */ checked(value) + 1');
+        expect(code.match(/checked\(/g)).toHaveLength(3);
+        expect(code).not.toContain('inline-functions');
+
+        const module = (await load(code)) as Record<string, (value: number) => number>;
+        expect(module.doubled(4.3)).toBe(10);
+        expect(module.check(4)).toBe(5);
+        expect(() => module.doubled(Infinity)).toThrow(RangeError);
+    });
+
+    it.each([
+        ['as the default export', 'default'],
+        ['through a re-export of the default', 'reexported']
+    ])('has its calls annotated where it is imported %s', async (_, name) => {
+        const { code } = await bundle(crossModule(name));
+        expect(code).toContain('/* @__NOINLINE__ */ described(value) + "!"');
+
+        const module = (await load(code)) as { describe: (value: number) => string };
+        expect(module.describe(4)).toBe('#4!');
+    });
+
+    it("maps a copy in another module's caller to the function in its own module", async () => {
+        const { code, map } = await bundle(crossModule('named'));
+        const lines = code.split('\n');
+        const line = lines.findIndex(text => text.includes('checked(shifted'));
+        expect(line).toBeGreaterThanOrEqual(0);
+
+        const entry = new SourceMap({
+            file: '',
+            sourceRoot: '',
+            version: 3,
+            sources: map!.sources,
+            sourcesContent: map!.sourcesContent,
+            names: map!.names,
+            mappings: map!.mappings
+        }).findEntry(line, lines[line].indexOf('checked(shifted'));
+        expect((entry as { originalSource: string }).originalSource).toMatch(/helpers\.ts$/);
+        // `return round(checked(shifted(value)) * factor);`, in `scaled()`
+        expect(entry).toHaveProperty('originalLine', 14);
+        expect(entry).toHaveProperty('originalColumn', 17);
+    });
+
+    it('reads an argument at the call by default, and where it is used otherwise', async () => {
+        const output = { minify: false } as const;
+        const checked = await bundle(crossModule('named'), {}, undefined, output);
+        expect(checked.code).toContain('const round = floor;');
+
+        const unchecked = await bundle(
+            crossModule('named'),
+            { checkInitialized: false },
+            undefined,
+            output
+        );
+        expect(unchecked.code).not.toContain('const round');
+        expect(unchecked.code).toContain('return floor(');
+    });
+
+    it.each([
+        ['a caller is in another chunk', 'split', {}],
+        ['the bundle exports the function', 'barrel', {}],
+        ['the format is not ES', 'named', { format: 'cjs' }]
+    ] as const)('fails the build for @inline where %s', async (_, name, output) => {
+        const failure: unknown = await bundle(crossModule(name), {}, undefined, output).catch(
+            (error: unknown) => error
+        );
+        const [error] = (failure as { errors: unknown[] }).errors;
+
+        expect(error).toBeInstanceOf(InlineError);
+        expect((error as Error).message).toMatch(/@inline function scaled/);
+        expect(error).toHaveProperty('plugin', 'inline-functions');
+        expect(error).toHaveProperty('loc.line');
+        expect((error as { id: string }).id).toMatch(/\.c?js$/);
+    });
+});
+
+/** The warnings of a build of `input` with the plugin */
+async function warningsOf(input: string): Promise<string[]> {
+    const warnings: string[] = [];
+    const onLog = (level: string, log: RollupLog): void => {
+        if (level === 'warn') {
+            warnings.push(log.message);
+        }
+    };
+
+    const build = await rolldown({ input, plugins: [inlineFunctions()], onLog });
+    try {
+        await build.generate({ format: 'esm' });
+    } finally {
+        await build.close();
+    }
+    return warnings;
+}
+
+it('warns of a @noinline function that the bundle keeps and never calls', async () => {
+    const warnings = await warningsOf(crossModule('uncalled'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(
+        /@noinline function checked is never called by its name in uncalled\.js/
+    );
+
+    // A function that tree-shaking removed has no carrier left to warn of
+    expect(await warningsOf(crossModule('default'))).toStrictEqual([]);
+    expect(await warningsOf(crossModule('named'))).toStrictEqual([]);
+});
+
+/** Builds `input` with the plugin, and returns how many chunks its hook was called with. */
+async function chunksRenderedBy(input: string): Promise<number> {
+    let chunks = 0;
+    const plugin = inlineFunctions();
+    const renderChunk = plugin.renderChunk as {
+        handler: (this: unknown, ...args: unknown[]) => unknown;
+    };
+    const { handler } = renderChunk;
+    renderChunk.handler = function (...args) {
+        chunks++;
+        return handler.apply(this, args);
+    };
+
+    const build = await rolldown({ input, plugins: [plugin] });
+    try {
+        await build.generate({ format: 'esm' });
+    } finally {
+        await build.close();
+    }
+    return chunks;
+}
+
+it('is called for a chunk with a marked function, and for no other', async () => {
+    // Rolldown filters the others out itself, without a call into JavaScript
+    expect(await chunksRenderedBy(PLAIN)).toBe(0);
+    // A function that's inlined in its module leaves nothing for the chunk
+    expect(await chunksRenderedBy(SCALES)).toBe(0);
+    expect(await chunksRenderedBy(crossModule('named'))).toBe(1);
 });

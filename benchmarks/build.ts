@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { bench, type Group } from '@snovader/benk';
 import { rolldown, type Plugin } from 'rolldown';
 import { inlineFunctions } from 'rolldown-plugin-inline-functions';
-import { generateModule } from './modules.ts';
+import { generateModule, type Mark } from './modules.ts';
 
 const MODULES = 200;
 const LINES = 200;
@@ -15,7 +15,7 @@ const directory = mkdtempSync(join(tmpdir(), 'inline-functions-benchmark-'));
  * Writes a project of modules that an entry module imports and exports, so
  * that rolldown keeps each. Returns the entry's path.
  */
-function writeProject(name: string, marked: number): string {
+function writeProject(name: string, marked: number, mark?: Mark): string {
     const names = Array.from(
         { length: MODULES },
         (_, index) => `${name}${index}`
@@ -23,7 +23,7 @@ function writeProject(name: string, marked: number): string {
     for (const module of names) {
         writeFileSync(
             join(directory, `${module}.ts`),
-            generateModule(LINES, marked)
+            generateModule(LINES, marked, mark)
         );
     }
 
@@ -81,6 +81,12 @@ try {
         builds(
             `build ${MODULES} modules of ${LINES} lines with 2 @inline functions each`,
             writeProject('marked', 2)
+        ),
+        // The plugin leaves a directive in each function, parses the chunk
+        // that has them, and writes a comment before each call
+        builds(
+            `build ${MODULES} modules of ${LINES} lines with 2 @noinline functions each`,
+            writeProject('kept', 2, 'noinline')
         )
     ]);
 } finally {
