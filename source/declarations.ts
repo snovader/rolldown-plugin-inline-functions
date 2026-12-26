@@ -13,9 +13,15 @@ export interface Declaration {
      * inlined.
      */
     name?: string;
+    /**
+     * The name of a function that the module exports where it declares it,
+     * which other modules can call. Rolldown gives every call of it one name
+     * in a chunk, so its marks are applied there.
+     */
+    exported?: string;
 }
 
-interface Caller {
+export interface Caller {
     fn: ESTree.Function;
     /** A binding introduced when copying a module function into a class */
     className?: string;
@@ -36,8 +42,13 @@ export interface Scope {
     callers: Caller[];
 }
 
-/** Keep private names local to their class, and module functions to their module. */
-export function scopes(program: ESTree.Program): Scope[] {
+/**
+ * Keep private names local to their class, and module functions to their
+ * module. In a chunk, which `chunk` says that the program is, Rolldown has
+ * written each class as `var Name = class { … }`, and exports no function
+ * where it's declared.
+ */
+export function scopes(program: ESTree.Program, chunk = false): Scope[] {
     const functions: Declaration[] = [];
     const callers: Caller[] = [];
     const all: Scope[] = [{ root: program, declarations: functions, callers }];
@@ -45,8 +56,21 @@ export function scopes(program: ESTree.Program): Scope[] {
     // one could run differently in the other
     const strict = program.sourceType === 'module';
 
+    // A function reads no `this`, so any method can run its body
+    const addClass = (node: ESTree.Class): void => {
+        const members = methodsOf(node.body);
+        all.push(classScope(node.body, members));
+        if (strict) {
+            for (const member of members) {
+                callers.push({ fn: member.value, className: node.id?.name });
+            }
+        }
+    };
+
     for (const statement of program.body) {
-        const exported = statement.type === 'ExportNamedDeclaration';
+        const exported =
+            statement.type === 'ExportNamedDeclaration' ||
+            statement.type === 'ExportDefaultDeclaration';
         const node = exported ? statement.declaration : statement;
 
         if (node?.type === 'FunctionDeclaration') {
@@ -55,18 +79,15 @@ export function scopes(program: ESTree.Program): Scope[] {
                 start: statement.start,
                 end: statement.end,
                 fn: node,
-                name: exported ? undefined : node.id?.name
+                name: exported ? undefined : node.id?.name,
+                exported: exported ? node.id?.name : undefined
             });
         } else if (node?.type === 'ClassDeclaration') {
-            const members = methodsOf(node.body);
-            all.push(classScope(node.body, members));
-            // A function reads no `this`, so any method can run its body
-            if (strict) {
-                for (const member of members) {
-                    callers.push({
-                        fn: member.value,
-                        className: node.id?.name
-                    });
+            addClass(node);
+        } else if (chunk && node?.type === 'VariableDeclaration') {
+            for (const { init } of node.declarations) {
+                if (init?.type === 'ClassExpression') {
+                    addClass(init);
                 }
             }
         }
@@ -123,9 +144,17 @@ export interface Bindings {
     eager: Set<string>;
 }
 
-export function moduleBindings(program: ESTree.Program): Bindings {
+/**
+ * What the names of a module can hold, or with `chunk`, of a chunk, where
+ * Rolldown has written each class as `var Name = class { … }`: such a name
+ * is no more reassignable there than the class's was in its module.
+ */
+export function moduleBindings(
+    program: ESTree.Program,
+    chunk = false
+): Bindings {
     return {
-        reassignable: reassignableNames(program),
+        reassignable: reassignableNames(program, chunk),
         eager: uninitializedNames(program)
     };
 }
@@ -140,12 +169,26 @@ function declarationOf(statement: Statement): Node | null {
         : statement;
 }
 
-function reassignableNames(program: ESTree.Program): Set<string> {
+function reassignableNames(
+    program: ESTree.Program,
+    chunk: boolean
+): Set<string> {
     const names = new Set<string>();
+    const classes = new Set<ESTree.VariableDeclarator>();
     for (const statement of program.body) {
         const node = declarationOf(statement);
-        if (node?.type === 'VariableDeclaration' && node.kind === 'let') {
+        if (node?.type !== 'VariableDeclaration') {
+            continue;
+        }
+
+        if (node.kind === 'let') {
             addDeclaredNames(node, names);
+        } else if (chunk && node.kind === 'var') {
+            for (const declarator of node.declarations) {
+                if (declarator.init?.type === 'ClassExpression') {
+                    classes.add(declarator);
+                }
+            }
         }
     }
 
@@ -155,7 +198,11 @@ function reassignableNames(program: ESTree.Program): Set<string> {
             return false;
         }
         if (node.type === 'VariableDeclaration' && node.kind === 'var') {
-            addDeclaredNames(node, names);
+            for (const declarator of node.declarations) {
+                if (!classes.has(declarator)) {
+                    addBoundNames(declarator.id, names);
+                }
+            }
         }
     };
     walkOwn(program, visit, false);
@@ -235,7 +282,8 @@ function addDeclaredNames(
     }
 }
 
-function addBoundNames(pattern: Node, names: Set<string>): void {
+/** Adds the names that a parameter or a declarator's pattern binds */
+export function addBoundNames(pattern: Node, names: Set<string>): void {
     switch (pattern.type) {
         case 'Identifier':
             names.add(pattern.name);

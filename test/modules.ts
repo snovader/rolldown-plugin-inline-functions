@@ -1,4 +1,5 @@
 import { expect } from 'hypotes';
+import { inlineChunk } from '#source/chunk';
 import { inline } from '#source/inline';
 
 /** What a call did: the value that it returned, or the error that it threw */
@@ -59,6 +60,24 @@ export async function expectSameBehavior(
     calls: Call[]
 ): Promise<string> {
     const { code } = inline(source, 'module.js');
+    expect(await run(code, calls)).toStrictEqual(await run(source, calls));
+    return code;
+}
+
+/**
+ * Expects the chunk `source`, whose marked functions have their carriers, to
+ * do the same before and after the plugin applies the marks. A carrier is a
+ * directive, which does nothing when the chunk runs as it is. Returns the
+ * transformed code.
+ */
+export async function expectSameChunkBehavior(
+    source: string,
+    calls: Call[]
+): Promise<string> {
+    const transformed = inlineChunk(source, 'chunk.js', { esm: true });
+    expect(transformed).toBeDefined();
+
+    const { code } = transformed!;
     expect(await run(code, calls)).toStrictEqual(await run(source, calls));
     return code;
 }

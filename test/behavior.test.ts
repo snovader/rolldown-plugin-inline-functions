@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'hypotes';
 import { fc, it as property } from 'hypotes/fast-check';
 import { inline } from '#source/inline';
-import { expectSameBehavior, run, type Call } from '#test/modules';
+import { expectSameBehavior, expectSameChunkBehavior, run, type Call } from '#test/modules';
 
 it('computes the same with constants, functions and constructors in place', async () => {
     const source = `
@@ -276,6 +276,7 @@ const expression = fc.letrec<{ expression: string }>(tie => ({
         tie('expression').map(value => `({ k: ${value} }).k`),
         tie('expression').map(value => `(() => ${value})()`),
         tie('expression').map(value => `[${value}, k].length`),
+        tie('expression').map(value => `[${value}, k.constructor.name, -k, k ** 2]`),
         tie('expression').map(value => `\`\${${value}}\${k}\``),
         fc
             .tuple(tie('expression'), tie('expression'), tie('expression'))
@@ -283,12 +284,21 @@ const expression = fc.letrec<{ expression: string }>(tie => ({
     )
 }));
 
-/** The constant, function and method name that one caller passes */
+/**
+ * The constant, function and method name that one caller passes, and whether
+ * the caller is `@noinline` itself, where it's a function
+ */
 const specialization = fc.tuple(
     fc.constantFrom(...CONSTANTS),
     fc.constantFrom(...FUNCTIONS),
-    fc.constantFrom(...METHODS)
+    fc.constantFrom(...METHODS),
+    fc.boolean()
 );
+
+/** How many carriers of `@noinline` the code has */
+function keptCount(code: string): number {
+    return code.match(/"inline-functions:noinline";/g)?.length ?? 0;
+}
 
 const value = fc.oneof(
     fc.integer({ min: -4, max: 4 }),
@@ -303,11 +313,12 @@ property.prop([
 ])(
     'behaves the same for any expression of the parameters, in each specialization',
     async (body, specializations, inputs) => {
-        // Each caller as a function, or as a class's static method, in turn
-        const callers = specializations.map(([constant, fn, method], index) => {
+        // Each caller as a function, which can be @noinline, or as a class's
+        // static method, in turn
+        const callers = specializations.map(([constant, fn, method, kept], index) => {
             const call = `return helper(a, b, ${constant}, ${fn}, '${method}');`;
             return index % 2 === 0
-                ? `export function caller${index}(a, b) { ${call} }`
+                ? `${kept ? '/* @noinline */\n' : ''}export function caller${index}(a, b) { ${call} }`
                 : `class Caller${index} { static call(a, b) { ${call} } }
 export const caller${index} = (a, b) => Caller${index}.call(a, b);`;
         });
@@ -321,6 +332,93 @@ ${callers.join('\n')}`;
         );
         const code = await expectSameBehavior(source, calls);
         expect(code).not.toContain('helper');
+
+        // The copy carries its caller's mark to the chunk
+        const kept = specializations.filter(([, , , mark], index) => mark && index % 2 === 0);
+        expect(keptCount(code)).toBe(kept.length);
+    }
+);
+
+/** What a chunk's caller passes where a module's passed a constant */
+const LITERALS = ['0', '3', '-2.5', '7n', "'text'", 'true', 'null'];
+
+/**
+ * Code of another module or of a package, in the same chunk, with a local
+ * that has the marked function's name: `shadow`, which calls the local with
+ * its argument, and which `fn` is behind
+ */
+const SHADOWS: Array<(fn: string) => string> = [
+    fn => `function shadow(a) { const helper = ${fn}; return helper(a); }`,
+    fn => `function shadow(a, helper = ${fn}) { return helper(a); }`,
+    fn => `const shadow = a => [${fn}].map(helper => helper(a))[0];`,
+    fn => `const shadow = (a, { helper } = { helper: ${fn} }) => helper(a);`,
+    fn => `function shadow(a) { try { throw ${fn}; } catch (helper) { return helper(a); } }`,
+    fn =>
+        `function shadow(a) { function helper(value) { return ${fn}(value); } return helper(a); }`,
+    fn => `function shadow(a) { for (const helper of [${fn}]) return helper(a); }`,
+    fn =>
+        `function shadow(a) { if (a !== 0) { var helper = ${fn}; } return helper ? helper(a) : a; }`,
+    fn =>
+        `const shadow = function helper(a, again = true) { return again ? helper(${fn}(a), false) : a; };`,
+    fn => `var Shadow = class helper { static of(a) { return ${fn}(helper.name + a); } };
+const shadow = a => Shadow.of(a);`
+];
+
+property.prop([
+    expression.expression,
+    fc.array(
+        fc.tuple(
+            fc.constantFrom(...LITERALS),
+            fc.constantFrom(...FUNCTIONS),
+            fc.constantFrom(...METHODS, 'not a name'),
+            fc.boolean()
+        ),
+        { minLength: 1, maxLength: 3 }
+    ),
+    fc.array(fc.tuple(value, value), { minLength: 1, maxLength: 3 }),
+    fc.tuple(fc.constantFrom(...SHADOWS), fc.constantFrom(...FUNCTIONS))
+])(
+    'behaves the same in a chunk, where a caller passes a literal, beside a local of its name',
+    async (body, specializations, inputs, [shadow, behind]) => {
+        // Each caller as a function, which can be @noinline and is then
+        // called through another, or as a method of a class as Rolldown
+        // writes one, in turn
+        const callers = specializations.map(([literal, fn, method, kept], index) => {
+            const call = `return helper(a, b, ${literal}, ${fn}, "${method}");`;
+            if (index % 2 !== 0) {
+                return `var Caller${index} = class { call(a, b) { ${call} } };
+const caller${index} = (a, b) => new Caller${index}().call(a, b);`;
+            }
+            return kept
+                ? `function kept${index}(a, b) {\n\t"inline-functions:noinline";\n\t${call}\n}
+const caller${index} = (a, b) => kept${index}(a, b);`
+                : `function caller${index}(a, b) { ${call} }`;
+        });
+        const names = specializations.map((_, index) => `caller${index}`);
+        const source = `${PRELUDE.replace('export const log', 'const log')}
+${shadow(behind)}
+function helper(a, b, k, f, m) {
+	"inline-functions:inline";
+	log.push(a);
+	return ${body};
+}
+${callers.join('\n')}
+export { log, shadow, ${names.join(', ')} };`;
+
+        const calls = names.flatMap(name => inputs.map((args): Call => [name, ...args]));
+        const shadowed = inputs.map(([first]): Call => ['shadow', first]);
+        const code = await expectSameChunkBehavior(source, [...calls, ...shadowed]);
+
+        // The function is gone, and the local of its name is as it was
+        expect(code).not.toContain('function helper(a, b, k, f, m)');
+        expect(code).toContain(shadow(behind));
+        expect(code).not.toContain('inline-functions');
+
+        // A @noinline caller got the copy, and its own call the comment
+        const kept = specializations.filter(([, , , mark], index) => mark && index % 2 === 0);
+        expect(code.match(/\/\* @__NOINLINE__ \*\/ kept\d\(a, b\)/g) ?? []).toHaveLength(
+            kept.length
+        );
     }
 );
 

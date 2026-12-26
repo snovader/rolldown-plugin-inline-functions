@@ -64,7 +64,7 @@
     "typecheck": "tsrs -p . --fast"
   },
   "peerDependencies": {
-    "rolldown": "^1.0.0"
+    "rolldown": "^1.6.0"
   },
   "devDependencies": {
     "@snovader/benk": "^0.2.0",
@@ -72,12 +72,15 @@
     "@snovader/oxc-config": "^0.7.0",
     "@snovader/pack": "^0.2.0",
     "@snovader/tsconfig": "^0.2.0",
+    "@swc/core": "^1.16.32",
     "@types/node": "^26.6.12",
     "fast-check": "^5.0.1",
     "hypotes": "^0.4.0",
+    "oxc-minify": "^0.164.0",
     "oxfmt": "^0.84.0",
     "oxlint": "^1.97.0",
-    "rolldown": "^1.5.0",
+    "rolldown": "^1.6.0",
+    "terser": "^5.51.4",
     "tsrs": "^7.1.0-rc.3",
     "typescript": "^7.0.2"
   }

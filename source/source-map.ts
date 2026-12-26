@@ -29,16 +29,8 @@ export interface Edit {
     pieces: Piece[];
 }
 
-/**
- * Applies `edits` to `code`, and maps each piece of the result to where it's
- * from, so that a function's copied body maps to the function, rather than to
- * the caller that it replaced.
- */
-export function assemble(
-    code: string,
-    id: string,
-    edits: Edit[]
-): { code: string; map: SourceMap } {
+/** The pieces of `code` with `edits`, which this sorts, applied */
+function piecesOf(code: string, edits: Edit[]): Piece[] {
     const pieces: Piece[] = [];
     let position = 0;
     for (const edit of edits.sort((a, b) => a.start - b.start)) {
@@ -50,10 +42,22 @@ export function assemble(
         position = edit.end;
     }
     pieces.push(verbatim(code, position, code.length));
+    return pieces;
+}
 
+/**
+ * Applies `edits` to `code`, and maps each piece of the result to where it's
+ * from, so that a function's copied body maps to the function, rather than to
+ * the caller that it replaced.
+ */
+export function assemble(
+    code: string,
+    id: string,
+    edits: Edit[]
+): { code: string; map: SourceMap } {
     const mappings = new Mappings(code);
     let output = '';
-    for (const piece of pieces) {
+    for (const piece of piecesOf(code, edits)) {
         mappings.add(piece);
         output += piece.text;
     }
@@ -68,6 +72,18 @@ export function assemble(
             mappings: mappings.toString()
         }
     };
+}
+
+/**
+ * Applies `edits` to `code` without a map, for a build that writes none: the
+ * mappings take about as long as the rest of a chunk's edits together.
+ */
+export function assembleCode(code: string, edits: Edit[]): string {
+    let output = '';
+    for (const piece of piecesOf(code, edits)) {
+        output += piece.text;
+    }
+    return output;
 }
 
 /** The piece of `code` from `start` to `end`, as it is */

@@ -9,10 +9,13 @@ intent, not a requirement to preserve every detail.
 - Give each function, class, and module a clear scope of responsibility. For
   example, `index.ts` is the Rolldown plugin and its options, `inline.ts` finds
   a module's marked functions, expands each into its callers and checks what's
-  left, `declarations.ts` groups the functions and methods that can call one
-  another, `syntax.ts` walks the tree and says what an identifier is where it
-  stands, `specialization.ts` copies a function's body for one caller's
-  arguments, and `source-map.ts` applies the edits and maps the result.
+  left, `marks.ts` reads the marker comments and carries a mark into the chunk,
+  `chunk.ts` applies the marks that a chunk's functions carry, `declarations.ts`
+  groups the functions and methods that can call one another, `shadows.ts` finds
+  where a chunk declares a marked function's name again, `syntax.ts` walks the
+  tree and says what an identifier is where it stands, `specialization.ts`
+  copies a function's body for one caller's arguments, and `source-map.ts`
+  applies the edits and maps the result.
 - Search for existing implementations and related abstractions before adding
   code. Always consider reusability and where behavior belongs. Keep a helper
   local when its responsibility is local; share it when it has a coherent role
@@ -108,9 +111,60 @@ them: the author does.
   functions: a caller whose body is one call of the annotated function, which
   passes its own parameters unchanged, then identifiers or string literals that
   name methods. It doesn't choose what to inline, substitute arbitrary
-  expressions, inline across modules, or inline part of a body. The restriction
-  is what makes the result predictable and checkable, so widening it needs
-  strong justification.
+  expressions, or inline part of a body. The restriction is what makes the
+  result predictable and checkable, so widening it needs strong justification.
+- A mark is applied in one of two places. `inline()`, in the `transform` hook,
+  expands a function that isn't exported and a private method, in the module's
+  source, before Rolldown strips types and inlines constants. `inlineChunk()`,
+  in `renderChunk`, expands an exported `@inline` function and annotates the
+  calls of a `@noinline` function, in the chunk. There Rolldown has resolved
+  every way of importing a function to one name in one scope, so the plugin
+  resolves no import, reads no other module and keeps no state between modules,
+  and a body's references to its own module are valid in every caller. The price
+  is that a function and its callers must share a chunk of format `es`, and that
+  errors name the chunk.
+- A mark reaches the chunk as a carrier: a directive that `inline()` puts in the
+  function's body, as `"inline-functions:noinline";`. Rolldown drops a module's
+  comments, and may rename a function, while a directive stays in its function,
+  and is tree-shaken with it. `inlineChunk()` removes every carrier that it
+  finds, and fails on one in a function that's no longer a declaration, so that
+  none is left in a bundle.
+- A function with a carrier can also be a caller, whose whole body a copy
+  replaces: a `@noinline` function that forwards to an `@inline` one. The edit
+  that puts the carrier in the body, or in a chunk takes it out, would overlap
+  the copy, so `Module.carriers` holds it until `expand()` has taken the
+  callers'. In a module, the copy then starts with the carrier.
+- The chunk is Rolldown's output, not the source. A caller's constant argument
+  is already its value, so `inlineChunk()` accepts a literal argument, which
+  `literalText()` puts in parentheses where the use would take it apart. A class
+  is `var Name = class { … }`, which `scopes()` takes for one only in a chunk,
+  and which `moduleBindings()` doesn't take for reassignable there. Before
+  relying on another shape of Rolldown's output, test it on the oldest rolldown
+  of the peer range.
+- A chunk also has code that the plugin's user didn't write, and can't change. A
+  check that covers a module there covers every module and package of the
+  bundle, so two of them are narrower in a chunk. Only a call of `eval` by its
+  name fails the build, since `eval` under another name runs its code as a
+  script, which can't name a module's function. And a name within the reach of a
+  local of the same name is the local's: `shadowedRanges()`, of `shadows.ts`,
+  finds where a chunk declares a name again. A range is never wider than the
+  local's scope, and a declaration that it doesn't know gets none, so that a
+  reference to the marked function is never taken for a local's. A caller whose
+  one call is of its own parameter, or of its class, by that name is no caller:
+  `expand()` leaves it alone.
+- A comment is a mark only if it says nothing else, as a line, a block or a doc
+  comment. A doc comment before a type is left alone, where another comment
+  fails the build: TypeDoc has an `@inline` tag for types.
+- `@noinline` writes `/* @__NOINLINE__ */` before each call of the function by
+  its name. The comment changes nothing that runs, so the plugin doesn't resolve
+  which function a name means there: a call of a local with the same name gets
+  it too. That's the one place where the plugin is free to over-approximate. SWC
+  takes a comment after another statement on its line for that statement's, so
+  such a call is put in parentheses; Rolldown writes each statement on its own
+  line. `test/minifiers.test.ts` holds what the minifiers honor.
+- The comment is written in `renderChunk`, not in `transform`: before 1.6.0,
+  Rolldown dropped the comment from a module, and its default pass over a chunk
+  dropped it there too.
 - If the plugin can't safely do what an annotation asks for, the build fails,
   with an error that names the function or parameter and what was expected. It
   never leaves an annotated function in place silently, and never emits code
@@ -122,26 +176,28 @@ them: the author does.
   read the same `this`. Before adding a kind of caller, find what a body would
   read differently there. A static method's `this` is the class, and a script's
   function isn't strict as a class's body is, so neither is a caller.
-- The function that an annotation marks, and every reference to it, is gone from
-  the output. A reference that wasn't expanded is an error, since a private name
+- The function that `@inline` marks, and every reference to it, is gone from the
+  output. A reference that wasn't expanded is an error, since a private name
   would no longer parse, and an ordinary one could resolve to a global.
-- An empty statement or class element stays where the function was, so that
-  what's around it parses as it did. A class with a marked private method also
-  gets one empty private method there, `#inlineBrand`. Each copy reads it from
-  `this` first, as the call read the method, which throws for a receiver that
-  isn't an instance. It also keeps a private member on each instance, which a
-  class needs to throw when a base constructor returns an object that it has
-  already constructed. A private read in the copied body wouldn't do in its
-  place: Rolldown drops a call annotated as pure, and could take a private
-  method for pure. The option `checkReceiver: false` leaves out both, as the
-  README documents.
-- The plugin doesn't resolve scopes. `roleOf()`, of `syntax.ts`, says what an
-  identifier is from where it stands: a name, as a property's, which refers to
-  nothing, a read, which is safe to replace, or anything else. A declaration, an
-  assignment's target and a position that it doesn't list are all "anything
-  else", and are rejected, so a kind of node that the plugin hasn't met fails
-  the build rather than passing as safe. Add a position to `READS` only when an
-  identifier there is read and nothing more.
+- In a module, an empty statement or class element stays where the function was,
+  so that what's around it parses as it did. In a chunk, Rolldown has ended each
+  statement, and the function's lines go with it. A class with a marked private
+  method also gets one empty private method there, `#inlineBrand`. Each copy
+  reads it from `this` first, as the call read the method, which throws for a
+  receiver that isn't an instance. It also keeps a private member on each
+  instance, which a class needs to throw when a base constructor returns an
+  object that it has already constructed. A private read in the copied body
+  wouldn't do in its place: Rolldown drops a call annotated as pure, and could
+  take a private method for pure. The option `checkReceiver: false` leaves out
+  both, as the README documents.
+- The plugin doesn't resolve scopes, but for a marked function's name in a
+  chunk, as above. `roleOf()`, of `syntax.ts`, says what an identifier is from
+  where it stands: a name, as a property's, which refers to nothing, a read,
+  which is safe to replace, or anything else. A declaration, an assignment's
+  target and a position that it doesn't list are all "anything else", and are
+  rejected, so a kind of node that the plugin hasn't met fails the build rather
+  than passing as safe. Add a position to `READS` only when an identifier there
+  is read and nothing more.
 - `walkValues()` gives an expression in parentheses or under a TypeScript
   assertion the position of its wrapper, so that `(a as T) = 1` is a write of
   `a`. A visitor never sees the wrapper itself.
@@ -193,9 +249,9 @@ them: the author does.
   the package doesn't export by its private path, as `test/inline.test.ts`
   imports `#source/inline`.
 - For each kind of use that the plugin rejects, test that it raises its error,
-  in `test/rejection.test.ts`. A use that it accepts wrongly changes what a
-  build does without a word, so a rejection is as much a part of the contract as
-  an expansion.
+  in `test/rejection.test.ts`, or in `test/chunk.test.ts` for a chunk's. A use
+  that it accepts wrongly changes what a build does without a word, so a
+  rejection is as much a part of the contract as an expansion.
 - Prefer a test that runs the transformed code and compares what it does with
   the source's, over one that only reads the transformed text.
   `expectSameBehavior()`, of `test/modules.ts`, runs the same calls on a module
@@ -204,6 +260,16 @@ them: the author does.
   `test/behavior.test.ts` does so for generated bodies: add what the plugin
   newly accepts to its expressions, and check that the test fails against code
   that loses the property.
+- `test/chunk.test.ts` gives `inlineChunk()` a chunk as Rolldown writes one,
+  with the carriers in place. `expectSameChunkBehavior()` runs such a chunk
+  before and after, since a carrier does nothing when it runs. The builds of
+  `test/fixtures/cross-module/`, in `test/rolldown.test.ts`, check each way of
+  importing a marked function.
+- `test/minifiers.test.ts` minifies a bundle with Terser, SWC and oxc-minify,
+  which are installed for that test alone. It checks that each folds a function
+  with one call without the mark, and keeps it with the mark, so it fails when a
+  minifier stops honoring the comment as well as when the plugin stops writing
+  it.
 - `test/source-map.test.ts` looks positions of the transformed code up in the
   map, with Node's `SourceMap`.
 - `test/package.test.ts` packs the package with `@snovader/pack`, installs the
@@ -231,9 +297,15 @@ them: the author does.
   product while each function's references were found in a walk of its own,
   which `referencesIn()` now does once for a scope.
 - `benchmarks/build.ts` times whole builds with and without the plugin, since
-  Rolldown applies the hook's filter, and a module without `@inline` has to cost
-  nothing. `test/rolldown.test.ts` checks that part without timing it: the hook
-  isn't called for such a module.
+  Rolldown applies the hooks' filters, and a module without a mark, or a chunk
+  without a carrier, has to cost nothing. `test/rolldown.test.ts` checks that
+  part without timing it: the hooks aren't called for such a module or chunk.
+- `inlineChunk()` parses the whole chunk, which is most of its time, so it does
+  the rest only for the marked functions: it finds references to them alone,
+  reads the chunk's bindings only for a copy, and writes mappings only for a
+  build with a source map. A scope's callers are every function and method of a
+  chunk, so `forwardsIn()` finds those that forward in one pass, by the name
+  that each calls, rather than in one pass for each marked function.
 - A walk visits every node of a module, so keep allocations out of `walk()`, and
   walk a module a fixed number of times, whatever it marks.
 - The README's "Build time" gives numbers from these scripts, with their machine
@@ -265,12 +337,13 @@ them: the author does.
   convention for its plugins. `rolldown-plugin-inline` is another author's
   package, which imports files as strings. The plugin's function is
   `inlineFunctions()`, and its name in a build is `inline-functions`.
-- The peer range of rolldown starts at 1.0.0, the oldest version that the tests
-  pass on. CI's `Test (oldest rolldown)` installs the range's first version and
-  runs the tests on it, so raise the range in the same change as a use of
-  something newer. The repository itself installs the latest. Rolldown words a
-  bundle's comments differently between versions, so `test/package.test.ts`
-  compares the README's bundle without them.
+- The peer range of rolldown starts at 1.6.0, the oldest version that the tests
+  pass on: the first that keeps a `@__NOINLINE__` comment in a chunk, and that
+  filters `renderChunk` by a chunk's code. CI's `Test (oldest rolldown)`
+  installs the range's first version and runs the tests on it, so raise the
+  range in the same change as a use of something newer. The repository itself
+  installs the latest. Rolldown words a bundle's comments differently between
+  versions, so `test/package.test.ts` compares the README's bundle without them.
 - rolldown is the package's one dependency, and a peer, since the plugin runs in
   its user's build: it takes the parser, the visitor and the magic string from
   rolldown, rather than from `oxc-parser` and `magic-string`. Adding a

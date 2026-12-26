@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'hypotes';
 import { inline } from '#source/inline';
+import { expectSameBehavior } from '#test/modules';
 
 const WRITER = `
 /* @inline */
@@ -239,5 +240,93 @@ const WORD = Math.max(2);`;
         const output = inline(source, 'reader.js', { checkReceiver: false }).code;
         expect(output).toContain('word(position) { return this.view.getInt16(position) * WORD; }');
         expect(output).not.toContain('#inlineBrand');
+    });
+});
+
+describe('a function whose mark is applied in the chunk', () => {
+    it('gets a directive for an exported @inline function, which stays', () => {
+        const source = `const OFFSET = 1;
+/* @inline */
+export function scale(value, size) { return (value + OFFSET) * size; }
+export function scaled(value) { return scale(value, SIZE); }`;
+
+        expect(inline(source, 'scales.js').code).toBe(`const OFFSET = 1;
+export function scale(value, size) { "inline-functions:inline"; return (value + OFFSET) * size; }
+export function scaled(value) { return scale(value, SIZE); }`);
+    });
+
+    it.each([
+        ['function keep(value) {', 'function keep(value) { "inline-functions:noinline";'],
+        [
+            'export function keep(value) {',
+            'export function keep(value) { "inline-functions:noinline";'
+        ],
+        [
+            'export default function keep(value) {',
+            'export default function keep(value) { "inline-functions:noinline";'
+        ],
+        [
+            'function keep(value) { "use strict"',
+            'function keep(value) { "use strict"; "inline-functions:noinline";'
+        ],
+        [
+            "function keep(value) { 'use strict'; 'other';",
+            "function keep(value) { 'use strict'; 'other'; \"inline-functions:noinline\";"
+        ]
+    ])('gets a directive for a @noinline function, in %s', (declaration, carried) => {
+        const source = `// @noinline\n${declaration}\n    return value;\n}\nkeep(1);`;
+        expect(inline(source, 'kept.js').code).toBe(`${carried}\n    return value;\n}\nkeep(1);`);
+    });
+
+    it('reads a mark in a doc comment that says nothing else', () => {
+        const source = `/** @inline */
+function scale(value, size) { return value * size; }
+/**
+ * @noinline
+ */
+export function scaled(value) { return scale(value, SIZE); }`;
+
+        expect(inline(source, 'scales.js').code).toBe(`;
+export function scaled(value) { "inline-functions:noinline"; return value * SIZE; }`);
+    });
+
+    it('leaves the calls of a @noinline function to the chunk', () => {
+        const source = `/* @noinline */
+function keep(value: number): number { return value; }
+export const kept = keep(1);`;
+        expect(inline(source, 'kept.ts').code).toContain('export const kept = keep(1);');
+    });
+
+    it.each([
+        ['function doubled(value) {'],
+        ['export function doubled(value) {'],
+        ['export default function doubled(value) {']
+    ])('gets the directive in the copy that replaces its body, in %s', async declaration => {
+        const source = `const log = [];
+const TWO = 2;
+/* @inline */
+function scale(value, size) { "use strict"; log.push(value); return value * size; }
+/* @noinline */
+${declaration} return scale(value, TWO); }
+export function use(value) { return doubled(value) + 1; }
+export { log };`;
+
+        const code = await expectSameBehavior(source, [
+            ['use', 3],
+            ['use', 'text']
+        ]);
+        expect(code).toContain(
+            `${declaration} "use strict"; "inline-functions:noinline"; const size = TWO; log.push(value); return value * size; }`
+        );
+        expect(code.match(/inline-functions/g)).toHaveLength(1);
+    });
+
+    it('copies a module function into a caller that is the default export', () => {
+        const source = `/* @inline */
+function scale(value, size) { return value * size; }
+export default function scaled(value) { return scale(value, SIZE); }`;
+        expect(inline(source, 'scales.js').code).toContain(
+            'export default function scaled(value) { return value * SIZE; }'
+        );
     });
 });

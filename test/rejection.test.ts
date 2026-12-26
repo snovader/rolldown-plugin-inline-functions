@@ -294,12 +294,23 @@ module.exports = Scales;`;
 
 describe('a function that @inline marks', () => {
     it.each([
+        ['const scale = (value, size) => value * size;', /Expected a function declared/],
+        ['class Scales { static #scale() {} }', /Expected a function declared/],
+        ['class Scales { scale() {} }', /Expected a function declared/],
         [
-            'export function scale(value, size) { return value * size; }',
-            /Expected a local function/
+            'export default function (value, size) { return value * size; }',
+            /Expected a function declared/
         ],
-        ['const scale = (value, size) => value * size;', /Expected a local function/],
-        ['class Scales { static #scale() {} }', /Expected a local function/],
+        [
+            '/* @noinline */ function scale(value, size) { return value * size; }',
+            /cannot be both @inline and @noinline/
+        ],
+        ['export async function scale(value, size) { return value * size; }', /synchronous body/],
+        ['export function scale(value, size = 1) { return value * size; }', /simple parameters/],
+        [
+            'export function scale(value, size) { return arguments.length * size; }',
+            /scale cannot use arguments/
+        ],
         ['async function scale(value, size) { return value * size; }', /synchronous body/],
         ['function* scale(value, size) { return value * size; }', /synchronous body/],
         ['function scale(value, size = 1) { return value * size; }', /simple parameters/],
@@ -490,4 +501,131 @@ class Reader {
     expect(() => inline(source, 'reader.js')).toThrow(
         /eval could refer to removed @inline function #read/
     );
+});
+
+it.each([
+    [
+        `/* @inline */
+function scale(value: number, size: number): number;
+function scale(value: unknown, size: number) { return Number(value) * size; }
+export function scaled(value: number) { return scale(value, SIZE); }`,
+        /Expected @inline before the implementation of scale, after its overload signatures/
+    ],
+    [
+        `class Scales {
+    /* @inline */
+    #scale(value: number, size: number): number;
+    #scale(value: unknown, size: number) { return Number(value) * size; }
+    scaled(value: number) { return this.#scale(value, SIZE); }
+}`,
+        /Expected @inline before the implementation of #scale, after its overload signatures/
+    ],
+    // A method that @inline can't mark gets the error that says so
+    [
+        `class Scales {
+    /* @inline */
+    scale(value: number): number;
+    scale(value: unknown) { return Number(value); }
+}`,
+        /Expected a function declared in the module or a private instance method after @inline/
+    ]
+] as const)('says where @inline goes before an overload signature, in %s', (source, error) => {
+    expect(() => inline(source, 'scales.ts')).toThrow(error);
+});
+
+it.each([
+    ['type Scale = (value: number) => number;'],
+    ['export type Scale = (value: number) => number;'],
+    ['interface Scale { (value: number): number }'],
+    ['export interface Scale { (value: number): number }']
+] as const)('leaves a doc comment alone that tags the type %s', declaration => {
+    // A documentation tool has a tag of the same name for a type
+    const source = `/** @inline */\n${declaration}\nexport const scale: Scale = value => value;`;
+    expect(inline(source, 'scales.ts').code).toBe(source);
+});
+
+it('rejects a comment before a type that is not a doc comment', () => {
+    const source = '/* @inline */\ntype Scale = (value: number) => number;';
+    expect(() => inline(source, 'scales.ts')).toThrow(/Expected a function declared in the module/);
+});
+
+it('rejects an exported @inline function that forwards to another', () => {
+    const source = `
+/* @inline */
+function scale(value, size) { return value * size; }
+/* @inline */
+export function scaled(value) { return scale(value, SIZE); }`;
+    expect(() => inline(source, 'scales.js')).toThrow(
+        /cannot forward to scale, which is @inline too/
+    );
+});
+
+describe('a function that @noinline marks', () => {
+    it.each([
+        ['const keep = value => value;'],
+        ['const keep = function (value) { return value; };'],
+        ['class Kept { keep(value) { return value; } }'],
+        ['class Kept { #keep(value) { return value; } }'],
+        ['class Kept { static keep(value) { return value; } }'],
+        ['export default function (value) { return value; }'],
+        ['declare function keep(value: string): string;'],
+        ['const kept = 1;']
+    ] as const)('is rejected as %s', declaration => {
+        const marked = declaration.replace(/(keep\(|#keep\(|static keep\()/, '/* @noinline */ $1');
+        const source = marked === declaration ? `/* @noinline */\n${declaration}` : marked;
+
+        expect(() => inline(source, 'kept.ts')).toThrow(
+            /Expected a function declared in the module after @noinline/
+        );
+    });
+
+    it.each([
+        [
+            'function keep(value: string): string;',
+            'function keep(value: unknown) { return value; }'
+        ],
+        [
+            'export function keep(value: string): string;',
+            'export function keep(value: unknown) { return value; }'
+        ]
+    ] as const)(
+        'says where it goes before the overload signature %s',
+        (signature, implementation) => {
+            const before = `/* @noinline */\n${signature}\n${implementation}`;
+            expect(() => inline(before, 'kept.ts')).toThrow(
+                /Expected @noinline before the implementation of keep, after its overload signatures/
+            );
+
+            const after = `${signature}\n/* @noinline */\n${implementation}`;
+            expect(inline(after, 'kept.ts').code).toContain('"inline-functions:noinline";');
+        }
+    );
+
+    it.each([
+        ['const keep = (value) => value;'],
+        ['class Kept { keep(value) { return value; } }']
+    ] as const)('is rejected in a doc comment too, before %s', declaration => {
+        expect(() => inline(`/** @noinline */\n${declaration}`, 'kept.ts')).toThrow(
+            /Expected a function declared in the module after @noinline/
+        );
+    });
+
+    it('is rejected inside another function', () => {
+        const source = `
+export function outer(value) {
+    /* @noinline */
+    function keep(inner) { return inner; }
+    return keep(value);
+}`;
+        expect(() => inline(source, 'kept.js')).toThrow(/Expected a function declared/);
+    });
+
+    it.each([
+        ['/* @noinline */ /* @inline */'],
+        ['// @inline\n// @noinline\n'],
+        ['/* @noinline */ /* @noinline */']
+    ] as const)('is rejected with the marks %s', marks => {
+        const source = `${marks} function keep(value) { return value; }`;
+        expect(() => inline(source, 'kept.js')).toThrow(/cannot be both @inline and @noinline/);
+    });
 });
