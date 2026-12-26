@@ -197,7 +197,14 @@ so its body may use anything of its own module, exported or not. The rules of
   negative number. Rolldown writes the value of a constant where a caller passed
   the constant, as `scaled(value, 2)`. The literal replaces the parameter where
   the function reads it.
-- A class is a caller as Rolldown writes it, `var Reader = class { … }`.
+- A class is a caller as Rolldown writes it, `var Reader = class { … }`, and can
+  be an argument, though a name that the chunk declares with `var` otherwise
+  can't.
+- A chunk has the code of other modules and of packages, where a parameter or a
+  variable can have the function's name. The plugin leaves such a local and its
+  uses alone. A use of the name that no local reaches is still rejected.
+- Only a call of `eval` by its name is rejected, anywhere in the chunk. Code
+  that passes `eval` on, as `(0, eval)('this')`, can't read the function.
 - The function and all of its callers must be in one chunk, of format `es`. The
   build fails if a caller is in another chunk, as with a dynamic import or
   `preserveModules`, or if the bundle exports the function.
@@ -227,10 +234,13 @@ what the code does.
   as `const alias = keep; alias()`, and `new keep()` get no comment. A call of a
   local that has the same name gets one, which does no harm.
 - A call in another chunk gets no comment.
-- If the bundle keeps a marked function and never calls it by its name, the
-  build warns. The comment can't protect a function that only the bundle's users
-  call. A marked function that tree-shaking removes is not reported.
-- A function can't be both `@inline` and `@noinline`.
+- If a chunk keeps a marked function and never calls it by its name, the build
+  warns. The comment can't protect a function that only another chunk or the
+  bundle's users call. A marked function that tree-shaking removes is not
+  reported.
+- A function can't be both `@inline` and `@noinline`. A `@noinline` function can
+  forward to an `@inline` function: it gets the copy, and its own calls get the
+  comment.
 
 The repository's tests minify a bundle with Terser 5.51.4, SWC 1.16.32 and
 oxc-minify 0.164.0, and check that each keeps the marked functions and folds
@@ -252,7 +262,9 @@ The build fails with the module and the position of the unsafe use.
 
 The plugin also rejects uses of `eval` in the scope of a marked declaration.
 Evaluated code could still refer to the removed name. Passing `eval` as an
-argument could turn an indirect call into a direct one.
+argument could turn an indirect call into a direct one. For an exported
+function, the scope is its chunk, where only a call of `eval` by its name
+counts.
 
 To tell the plugin's failures from a build's others, look for an `InlineError`
 among the errors of the error that the build throws. Rolldown adds the module's

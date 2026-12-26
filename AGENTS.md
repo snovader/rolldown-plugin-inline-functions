@@ -11,8 +11,9 @@ intent, not a requirement to preserve every detail.
   a module's marked functions, expands each into its callers and checks what's
   left, `marks.ts` reads the marker comments and carries a mark into the chunk,
   `chunk.ts` applies the marks that a chunk's functions carry, `declarations.ts`
-  groups the functions and methods that can call one another, `syntax.ts` walks
-  the tree and says what an identifier is where it stands, `specialization.ts`
+  groups the functions and methods that can call one another, `shadows.ts` finds
+  where a chunk declares a marked function's name again, `syntax.ts` walks the
+  tree and says what an identifier is where it stands, `specialization.ts`
   copies a function's body for one caller's arguments, and `source-map.ts`
   applies the edits and maps the result.
 - Search for existing implementations and related abstractions before adding
@@ -128,12 +129,28 @@ them: the author does.
   and is tree-shaken with it. `inlineChunk()` removes every carrier that it
   finds, and fails on one in a function that's no longer a declaration, so that
   none is left in a bundle.
+- A function with a carrier can also be a caller, whose whole body a copy
+  replaces: a `@noinline` function that forwards to an `@inline` one. The edit
+  that puts the carrier in the body, or in a chunk takes it out, would overlap
+  the copy, so `Module.carriers` holds it until `expand()` has taken the
+  callers'. In a module, the copy then starts with the carrier.
 - The chunk is Rolldown's output, not the source. A caller's constant argument
   is already its value, so `inlineChunk()` accepts a literal argument, which
   `literalText()` puts in parentheses where the use would take it apart. A class
-  is `var Name = class { … }`, which `scopes()` takes for one only in a chunk.
-  Before relying on another shape of Rolldown's output, test it on the oldest
-  rolldown of the peer range.
+  is `var Name = class { … }`, which `scopes()` takes for one only in a chunk,
+  and which `moduleBindings()` doesn't take for reassignable there. Before
+  relying on another shape of Rolldown's output, test it on the oldest rolldown
+  of the peer range.
+- A chunk also has code that the plugin's user didn't write, and can't change. A
+  check that covers a module there covers every module and package of the
+  bundle, so two of them are narrower in a chunk. Only a call of `eval` by its
+  name fails the build, since `eval` under another name runs its code as a
+  script, which can't name a module's function. And a name within the reach of a
+  local of the same name is the local's: `shadowedRanges()`, of `shadows.ts`,
+  finds where a chunk declares a name again. A range is never wider than the
+  local's scope, and a declaration that it doesn't know gets none, so that a
+  reference to the marked function is never taken for a local's. A caller inside
+  such a range fails the build.
 - `@noinline` writes `/* @__NOINLINE__ */` before each call of the function by
   its name. The comment changes nothing that runs, so the plugin doesn't resolve
   which function a name means there: a call of a local with the same name gets
@@ -169,13 +186,14 @@ them: the author does.
   wouldn't do in its place: Rolldown drops a call annotated as pure, and could
   take a private method for pure. The option `checkReceiver: false` leaves out
   both, as the README documents.
-- The plugin doesn't resolve scopes. `roleOf()`, of `syntax.ts`, says what an
-  identifier is from where it stands: a name, as a property's, which refers to
-  nothing, a read, which is safe to replace, or anything else. A declaration, an
-  assignment's target and a position that it doesn't list are all "anything
-  else", and are rejected, so a kind of node that the plugin hasn't met fails
-  the build rather than passing as safe. Add a position to `READS` only when an
-  identifier there is read and nothing more.
+- The plugin doesn't resolve scopes, but for a marked function's name in a
+  chunk, as above. `roleOf()`, of `syntax.ts`, says what an identifier is from
+  where it stands: a name, as a property's, which refers to nothing, a read,
+  which is safe to replace, or anything else. A declaration, an assignment's
+  target and a position that it doesn't list are all "anything else", and are
+  rejected, so a kind of node that the plugin hasn't met fails the build rather
+  than passing as safe. Add a position to `READS` only when an identifier there
+  is read and nothing more.
 - `walkValues()` gives an expression in parentheses or under a TypeScript
   assertion the position of its wrapper, so that `(a as T) = 1` is a write of
   `a`. A visitor never sees the wrapper itself.
@@ -281,7 +299,9 @@ them: the author does.
 - `inlineChunk()` parses the whole chunk, which is most of its time, so it does
   the rest only for the marked functions: it finds references to them alone,
   reads the chunk's bindings only for a copy, and writes mappings only for a
-  build with a source map.
+  build with a source map. A scope's callers are every function and method of a
+  chunk, so `forwardsIn()` finds those that forward in one pass, by the name
+  that each calls, rather than in one pass for each marked function.
 - A walk visits every node of a module, so keep allocations out of `walk()`, and
   walk a module a fixed number of times, whatever it marks.
 - The README's "Build time" gives numbers from these scripts, with their machine

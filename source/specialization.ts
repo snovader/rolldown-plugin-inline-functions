@@ -37,11 +37,16 @@ export interface Context {
     bodyEdits?: Edit[];
 }
 
-/** The pieces of the body's copy for the forwarding `call` in `fn` */
+/**
+ * The pieces of the body's copy for the forwarding `call` in `fn`. The copy
+ * starts with the statements of `leading`, after its directives: what the
+ * caller's own body started with, and has to keep.
+ */
 export type Expand = (
     fn: ESTree.Function,
     call: ESTree.CallExpression,
-    className?: string
+    className?: string,
+    leading?: Piece[]
 ) => Piece[];
 
 /** A use of one of the function's parameters in its body */
@@ -105,7 +110,7 @@ export function template(
         bindings.eager.has(arg.name) &&
         (checkInitialized || !used.has(index));
 
-    return (fn, call, className) => {
+    return (fn, call, className, leading = []) => {
         if (className && identifiers.has(className)) {
             throw new InlineError(
                 `@inline function ${name} could capture class name ${className}`,
@@ -124,8 +129,8 @@ export function template(
         });
         const constants = argumentConstants(call, params, captured);
         const statements = brand
-            ? [brandRead(call, brand), ...constants]
-            : constants;
+            ? [...leading, brandRead(call, brand), ...constants]
+            : [...leading, ...constants];
 
         const edits = [...bodyEdits];
         if (statements.length > 0) {

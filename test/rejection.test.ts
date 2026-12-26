@@ -503,6 +503,17 @@ class Reader {
     );
 });
 
+it('rejects an exported @inline function that forwards to another', () => {
+    const source = `
+/* @inline */
+function scale(value, size) { return value * size; }
+/* @inline */
+export function scaled(value) { return scale(value, SIZE); }`;
+    expect(() => inline(source, 'scales.js')).toThrow(
+        /cannot forward to scale, which is @inline too/
+    );
+});
+
 describe('a function that @noinline marks', () => {
     it.each([
         ['const keep = value => value;'],

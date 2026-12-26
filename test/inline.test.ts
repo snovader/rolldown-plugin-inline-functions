@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'hypotes';
 import { inline } from '#source/inline';
+import { expectSameBehavior } from '#test/modules';
 
 const WRITER = `
 /* @inline */
@@ -282,6 +283,30 @@ export function scaled(value) { return scale(value, SIZE); }`);
 function keep(value: number): number { return value; }
 export const kept = keep(1);`;
         expect(inline(source, 'kept.ts').code).toContain('export const kept = keep(1);');
+    });
+
+    it.each([
+        ['function doubled(value) {'],
+        ['export function doubled(value) {'],
+        ['export default function doubled(value) {']
+    ])('gets the directive in the copy that replaces its body, in %s', async declaration => {
+        const source = `const log = [];
+const TWO = 2;
+/* @inline */
+function scale(value, size) { "use strict"; log.push(value); return value * size; }
+/* @noinline */
+${declaration} return scale(value, TWO); }
+export function use(value) { return doubled(value) + 1; }
+export { log };`;
+
+        const code = await expectSameBehavior(source, [
+            ['use', 3],
+            ['use', 'text']
+        ]);
+        expect(code).toContain(
+            `${declaration} "use strict"; "inline-functions:noinline"; const size = TWO; log.push(value); return value * size; }`
+        );
+        expect(code.match(/inline-functions/g)).toHaveLength(1);
     });
 
     it('copies a module function into a caller that is the default export', () => {

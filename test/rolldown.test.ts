@@ -326,12 +326,22 @@ it('warns of a @noinline function that the bundle keeps and never calls', async 
     const warnings = await warningsOf(crossModule('uncalled'));
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(
-        /@noinline function checked is never called by its name in uncalled\.js/
+        /@noinline function checked has no call by its name in uncalled\.js/
     );
 
     // A function that tree-shaking removed has no carrier left to warn of
     expect(await warningsOf(crossModule('default'))).toStrictEqual([]);
     expect(await warningsOf(crossModule('named'))).toStrictEqual([]);
+});
+
+it('names a chunk whose file name has a hash by its pattern', async () => {
+    // The functions are in a chunk that two others import, and call them from
+    const warnings = await warningsOf(crossModule('lazy'));
+
+    expect(warnings).toHaveLength(2);
+    for (const warning of warnings) {
+        expect(warning).toMatch(/has no call by its name in loads-\[hash\]\.js/);
+    }
 });
 
 /** Builds `input` with the plugin, and returns how many chunks its hook was called with. */

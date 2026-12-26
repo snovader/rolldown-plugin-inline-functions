@@ -58,6 +58,20 @@ function locationOf(
 }
 
 /**
+ * What Rolldown has in a chunk's file name where the hash goes, which it
+ * knows only once every plugin has rendered the chunk
+ */
+const HASH_PLACEHOLDER = /!~\{[^}]*\}~/g;
+
+/**
+ * A chunk's file name as its user knows it, with `[hash]` where the hash
+ * goes, as in the pattern of the output's `chunkFileNames`
+ */
+function nameOf(chunk: { fileName: string }): string {
+    return chunk.fileName.replaceAll(HASH_PLACEHOLDER, '[hash]');
+}
+
+/**
  * An error with the chunk's name as its `id`, and its line and column as
  * `loc`, which Rolldown adds for a module, and can't for a chunk
  */
@@ -117,8 +131,9 @@ export function inlineFunctions(options: InlineFunctionsOptions = {}): Plugin {
             // Rolldown calls the hook only for a chunk with a marked function
             filter: { code: CARRIER_PREFIX },
             handler(code, chunk, outputOptions) {
+                const fileName = nameOf(chunk);
                 try {
-                    const transformed = inlineChunk(code, chunk.fileName, {
+                    const transformed = inlineChunk(code, fileName, {
                         esm: outputOptions.format === 'es',
                         checkInitialized: options.checkInitialized,
                         sourcemap: Boolean(outputOptions.sourcemap)
@@ -129,14 +144,14 @@ export function inlineFunctions(options: InlineFunctionsOptions = {}): Plugin {
 
                     for (const name of transformed.uncalled) {
                         this.warn(
-                            `@noinline function ${name} is never called by its name in ${chunk.fileName}, so no call has the comment`
+                            `@noinline function ${name} has no call by its name in ${fileName}, where its calls get the comment: a call in another chunk, or by the bundle's users, gets none`
                         );
                     }
                     return { code: transformed.code, map: transformed.map };
                 } catch (error) {
                     // A chunk has no module for Rolldown to find the line in
                     if (error instanceof InlineError) {
-                        this.error(inChunk(error, chunk.fileName, code));
+                        this.error(inChunk(error, fileName, code));
                     }
                     throw error;
                 }

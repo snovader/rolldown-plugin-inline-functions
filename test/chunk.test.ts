@@ -250,6 +250,117 @@ function scaled(value) { return scale(value, 2); }`;
         expect(() => transformed(code)).toThrow(/Expected a function declaration/);
     });
 
+    it('is copied into a @noinline function, whose calls get the comment', async () => {
+        const code = await expectSameChunkBehavior(
+            scaledChunk(`function doubled(value) {
+\t${NOINLINE}
+\treturn scale(value, 2);
+}
+function use(value) { return doubled(value) + 1; }
+export { use };`),
+            [['use', 3]]
+        );
+
+        expect(code).toContain('function doubled(value) {\n\treturn (value + OFFSET) * 2;\n}');
+        expect(code).toContain('return /* @__NOINLINE__ */ doubled(value) + 1;');
+        expect(code).not.toContain('inline-functions');
+    });
+
+    it('takes a class for an argument, which Rolldown declares with var', async () => {
+        const code = await expectSameChunkBehavior(
+            `var Box = class { constructor(value) { this.value = value; } };
+function make(value, type) {
+\t${INLINE}
+\treturn new type(value).value;
+}
+function boxed(value) { return make(value, Box); }
+export { boxed };`,
+            [['boxed', 3]]
+        );
+        expect(code).toContain('const type = Box;');
+    });
+
+    it('is rejected for an argument that the chunk declares with var or let', () => {
+        const code = scaledChunk(
+            'var SIZE = 2;\nfunction scaled(value) { return scale(value, SIZE); }'
+        );
+        expect(() => transformed(code)).toThrow(/SIZE is declared with let or var/);
+    });
+
+    it.each([
+        ['function each(list, scale) { return list.map(item => scale(item)); }'],
+        ['const each = (list, { scale }) => list.map(scale);'],
+        ['const each = (list, [scale = 1]) => list.map(item => item * scale);'],
+        ['function each(list) { var scale = list.length; return scale; }'],
+        ['function each(list) { for (const scale of list) return scale; }'],
+        ['function each(list) { for (let scale = 0; scale < 1; scale++) return list[scale]; }'],
+        ['function each(list) { if (list) { let scale = 1; return scale; } }'],
+        ['function each(list) { function scale() {} return scale(list); }'],
+        ['function each(list) { class scale {} return new scale(list); }'],
+        ['function each(list) { try { return list(); } catch (scale) { return scale; } }'],
+        ['function each(list) { switch (list) { case 1: { const scale = 2; return scale; } } }'],
+        ['const each = function scale(list) { return list ? scale(null) : 0; };'],
+        ['var Each = class scale { static of(list) { return new scale(list); } };'],
+        ['var Each = class { static { var scale = 1; this.scale = scale; } };'],
+        ['function each(list) { return { scale: list, list: list.scale }; }']
+    ] as const)('leaves a local of its name alone, in %s', async rest => {
+        const code = await expectSameChunkBehavior(
+            scaledChunk(
+                `${rest}\nfunction scaled(value) { return scale(value, 2); }\nexport { scaled };`
+            ),
+            [['scaled', 3]]
+        );
+
+        expect(code).toContain(rest);
+        expect(code).toContain('return (value + OFFSET) * 2;');
+    });
+
+    it.each([
+        // A parameter doesn't reach the function's own name, or its siblings
+        ['function each(scale) { return scale; }\nconst other = scale;'],
+        // A block's local doesn't reach what's after the block
+        ['function each(list) { { let scale = 1; } return scale(list, 2) + 1; }'],
+        ['function each(list) { for (const scale of list) {} return scale(list, 2) + 1; }'],
+        // A parameter's default is read before the body's var is there
+        ['function each(list = scale(1, 2)) { var scale = list; return scale; }'],
+        // A static block's var is its own
+        ['var Each = class { static { var scale = 1; } static of() { return scale(1, 2) + 1; } };'],
+        ['function each(list) { switch (list) { case 1: let scale; default: return scale; } }'],
+        ['var scale$1 = scale;']
+    ] as const)('is rejected for a reference out of the reach of a local, in %s', rest => {
+        const code = scaledChunk(`${rest}\nfunction scaled(value) { return scale(value, 2); }`);
+        expect(() => transformed(code)).toThrow(/Unsupported reference to @inline function scale/);
+    });
+
+    it('is rejected for a caller that declares its name again', () => {
+        const code = `function scale(scale, size) {\n\t${INLINE}\n\treturn scale * size;\n}
+function scaled(scale, size) { return scale(scale, size); }`;
+        expect(() => transformed(code)).toThrow(
+            /Unsupported call of @inline function scale: its caller declares the name again/
+        );
+    });
+
+    it.each([
+        ['const root = (0, eval)("this");'],
+        ['const run = eval;'],
+        ['function run(code) { return globalThis.eval(code); }']
+    ] as const)('is copied in a chunk that only passes eval on, in %s', rest => {
+        const code = transformed(
+            scaledChunk(`${rest}\nfunction scaled(value) { return scale(value, 2); }`)
+        );
+        expect(code).toContain('return (value + OFFSET) * 2;');
+    });
+
+    it.each([
+        ['function run(code) { return eval(code); }'],
+        ['function run(code) { return (eval)(code); }']
+    ] as const)('is rejected in a chunk that calls eval by its name, in %s', rest => {
+        const code = scaledChunk(`${rest}\nfunction scaled(value) { return scale(value, 2); }`);
+        expect(() => transformed(code)).toThrow(
+            /eval could refer to removed @inline function scale/
+        );
+    });
+
     it('is rejected when it forwards to another', () => {
         const code = scaledChunk(`function twice(value, size) {
 \t${INLINE}

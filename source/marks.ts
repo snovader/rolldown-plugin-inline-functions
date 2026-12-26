@@ -1,6 +1,6 @@
 import type { ESTree, ParseResult } from 'rolldown/utils';
 import { InlineError } from './errors.ts';
-import type { Edit } from './source-map.ts';
+import type { Edit, Piece } from './source-map.ts';
 import { afterDirectives } from './specialization.ts';
 
 /**
@@ -66,30 +66,32 @@ function carrierOf(mark: Mark): string {
     return CARRIER_PREFIX + mark;
 }
 
-/**
- * The edits that replace a function's marker comment with a carrier in its
- * body, after the body's own directives, which have to stay first.
- */
-export function carrierEdits(
-    code: string,
-    marker: Marker,
-    declarationStart: number,
-    body: ESTree.FunctionBody
-): Edit[] {
-    const position = afterDirectives(body);
-    // A directive without its semicolon would continue into the carrier
-    const separator =
-        position > body.start + 1 && code[position - 1] !== ';' ? ';' : '';
-    const text = `${separator} "${carrierOf(marker.mark)}";`;
+/** The edit that removes a function's marker comment, up to its declaration */
+export function markerRemoval(marker: Marker, declarationStart: number): Edit {
+    return { start: marker.start, end: declarationStart, pieces: [] };
+}
 
-    return [
-        { start: marker.start, end: declarationStart, pieces: [] },
-        {
-            start: position,
-            end: position,
-            pieces: [{ text, origin: body.start, verbatim: false }]
-        }
-    ];
+/**
+ * The carrier of `mark` as a statement, which goes after a body's own
+ * directives, since those have to stay first
+ */
+export function carrierPiece(mark: Mark, origin: number): Piece {
+    return { text: ` "${carrierOf(mark)}";`, origin, verbatim: false };
+}
+
+/** The edit that puts the carrier of `mark` in a function's body */
+export function carrierInsertion(
+    code: string,
+    mark: Mark,
+    body: ESTree.FunctionBody
+): Edit {
+    const position = afterDirectives(body);
+    const piece = carrierPiece(mark, body.start);
+    // A directive without its semicolon would continue into the carrier
+    if (position > body.start + 1 && code[position - 1] !== ';') {
+        piece.text = ';' + piece.text;
+    }
+    return { start: position, end: position, pieces: [piece] };
 }
 
 /** A carrier in a chunk's function: its mark, and the directive to remove */

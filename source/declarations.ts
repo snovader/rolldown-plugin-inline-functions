@@ -21,7 +21,7 @@ export interface Declaration {
     exported?: string;
 }
 
-interface Caller {
+export interface Caller {
     fn: ESTree.Function;
     /** A binding introduced when copying a module function into a class */
     className?: string;
@@ -144,9 +144,17 @@ export interface Bindings {
     eager: Set<string>;
 }
 
-export function moduleBindings(program: ESTree.Program): Bindings {
+/**
+ * What the names of a module can hold, or with `chunk`, of a chunk, where
+ * Rolldown has written each class as `var Name = class { … }`: such a name
+ * is no more reassignable there than the class's was in its module.
+ */
+export function moduleBindings(
+    program: ESTree.Program,
+    chunk = false
+): Bindings {
     return {
-        reassignable: reassignableNames(program),
+        reassignable: reassignableNames(program, chunk),
         eager: uninitializedNames(program)
     };
 }
@@ -161,12 +169,26 @@ function declarationOf(statement: Statement): Node | null {
         : statement;
 }
 
-function reassignableNames(program: ESTree.Program): Set<string> {
+function reassignableNames(
+    program: ESTree.Program,
+    chunk: boolean
+): Set<string> {
     const names = new Set<string>();
+    const classes = new Set<ESTree.VariableDeclarator>();
     for (const statement of program.body) {
         const node = declarationOf(statement);
-        if (node?.type === 'VariableDeclaration' && node.kind === 'let') {
+        if (node?.type !== 'VariableDeclaration') {
+            continue;
+        }
+
+        if (node.kind === 'let') {
             addDeclaredNames(node, names);
+        } else if (chunk && node.kind === 'var') {
+            for (const declarator of node.declarations) {
+                if (declarator.init?.type === 'ClassExpression') {
+                    classes.add(declarator);
+                }
+            }
         }
     }
 
@@ -176,7 +198,11 @@ function reassignableNames(program: ESTree.Program): Set<string> {
             return false;
         }
         if (node.type === 'VariableDeclaration' && node.kind === 'var') {
-            addDeclaredNames(node, names);
+            for (const declarator of node.declarations) {
+                if (!classes.has(declarator)) {
+                    addBoundNames(declarator.id, names);
+                }
+            }
         }
     };
     walkOwn(program, visit, false);
@@ -256,7 +282,8 @@ function addDeclaredNames(
     }
 }
 
-function addBoundNames(pattern: Node, names: Set<string>): void {
+/** Adds the names that a parameter or a declarator's pattern binds */
+export function addBoundNames(pattern: Node, names: Set<string>): void {
     switch (pattern.type) {
         case 'Identifier':
             names.add(pattern.name);

@@ -1,5 +1,10 @@
 import type { ESTree } from 'rolldown/utils';
-import { moduleBindings, scopes, type Scope } from './declarations.ts';
+import {
+    moduleBindings,
+    scopes,
+    type Declaration,
+    type Scope
+} from './declarations.ts';
 import { InlineError } from './errors.ts';
 import {
     expandMarked,
@@ -96,25 +101,29 @@ export function inlineChunk(
         edits: [],
         marked: new Set(),
         bindings: expands
-            ? moduleBindings(program)
+            ? moduleBindings(program, true)
             : { reassignable: new Set(), eager: new Set() },
         checkInitialized,
         // A private method is expanded in its module
         checkReceiver: false,
         chunk: true,
-        bodyEdits: new Map()
+        bodyEdits: new Map(),
+        carriers: new Map()
     };
 
     const inlined: Marked[] = [];
     const kept: Carried[] = [];
+    const declared = expands
+        ? declarationsOf(top)
+        : new Map<ESTree.Function, Declaration>();
     for (const carrier of carried) {
         if (carrier.mark === 'noinline') {
             kept.push(carrier);
-            module.edits.push(removalOf(code, carrier));
+            module.carriers.set(carrier.fn, { edit: removalOf(code, carrier) });
             continue;
         }
 
-        inlined.push(markedIn(top, carrier, esm));
+        inlined.push(markedIn(top, declared.get(carrier.fn), carrier, esm));
         module.marked.add(carrier.fn);
         module.bodyEdits.set(carrier.fn, [removalOf(code, carrier)]);
     }
@@ -125,11 +134,15 @@ export function inlineChunk(
         { ...top, declarations: inlined.map(({ declaration }) => declaration) },
         kept.map(({ name }) => name)
     );
-    const uncalled = kept
-        .filter(
-            ({ name }) => annotate(module, references.byName.get(name)!) === 0
-        )
-        .map(({ name }) => name);
+
+    // Before the copies, each of which takes the comments of its body's calls
+    const uncalled: string[] = [];
+    for (const { name } of kept) {
+        const calls = annotate(module, references.byName.get(name) ?? []);
+        if (calls === 0) {
+            uncalled.push(name);
+        }
+    }
     expandMarked(module, inlined, new Map([[top, references]]));
 
     if (!sourcemap) {
@@ -171,6 +184,13 @@ function carriedIn(program: ESTree.Program): Carried[] {
     return carried;
 }
 
+/** The declarations of a chunk's top level, by their functions */
+function declarationsOf(top: Scope): Map<ESTree.Function, Declaration> {
+    return new Map(
+        top.declarations.map(declaration => [declaration.fn, declaration])
+    );
+}
+
 /** The edit that removes a carrier, with its line */
 function removalOf(code: string, { directive }: Carrier): Edit {
     return { ...linesOf(code, directive.start, directive.end), pieces: [] };
@@ -181,8 +201,12 @@ function removalOf(code: string, { directive }: Carrier): Edit {
  * its callers are among. In another format a function is inside a wrapper, or
  * isn't strict, as a class's methods are.
  */
-function markedIn(top: Scope, { fn, name }: Carried, esm: boolean): Marked {
-    const declaration = top.declarations.find(candidate => candidate.fn === fn);
+function markedIn(
+    top: Scope,
+    declaration: Declaration | undefined,
+    { fn, name }: Carried,
+    esm: boolean
+): Marked {
     if (!esm || declaration == null) {
         throw new InlineError(
             `Exported @inline function ${name} can only be inlined at the top level of a chunk of format "es"`,
