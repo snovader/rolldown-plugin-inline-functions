@@ -77,7 +77,7 @@
     "fast-check": "^5.0.1",
     "hypotes": "^0.4.0",
     "oxc-minify": "^0.164.0",
-    "oxfmt": "^0.84.0",
+    "oxfmt": "^0.85.0",
     "oxlint": "^1.97.0",
     "rolldown": "^1.6.0",
     "terser": "^5.51.4",
