@@ -76,7 +76,7 @@
     "@types/node": "^26.6.12",
     "fast-check": "^5.0.1",
     "hypotes": "^0.4.0",
-    "oxc-minify": "^0.164.0",
+    "oxc-minify": "^0.165.1",
     "oxfmt": "^0.85.0",
     "oxlint": "^1.97.0",
     "rolldown": "^1.6.0",
